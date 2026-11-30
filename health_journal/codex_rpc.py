@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -265,6 +266,7 @@ class CodexRPC:
                     worker.join(timeout=1)
             for stream in (process.stdin, process.stdout):
                 if stream is not None:
-                    stream.close()
+                    with contextlib.suppress(OSError, ValueError):
+                        stream.close()
         if self.temporary is not None:
             self.temporary.cleanup()

@@ -77,6 +77,15 @@ function noteFields(extra = {}) {
 function submit(app, target) { app.emit('submit', { target, preventDefault() {} }); }
 function click(app, action) { app.emit('click', { target: { closest(selector) { return selector === '[data-action]' ? { dataset: { action }, disabled: false } : null; } } }); }
 
+test('phone note filename truncation never splits an emoji surrogate pair', async () => {
+  const app = await harness();
+  const target = form('note-form', noteFields({ title: 'a'.repeat(99) + '🥣' }));
+  submit(app, target); await app.waitForIdle();
+  assert.equal(app.writes.length, 1);
+  assert.ok(app.run('state.documents[0].filename').endsWith('🥣.txt'));
+  assert.equal(app.error.textContent, '');
+});
+
 test('phone routes render all three pages and safely fall back on invalid hashes', async () => {
   const app = await harness();
   for (const [hash, title] of [['#capture', '随手记下'], ['#library', '随身资料夹'], ['#backup', '备份与互传'], ['#__proto__', '随手记下']]) {

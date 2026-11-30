@@ -80,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(status, encode(value).encode("utf-8"))
 
     def guard(self, require_token=True):
-        for header in ("Host", "Origin", "Sec-Fetch-Site", "X-Journal-Token", "Content-Type", "Content-Length", "X-Confirm-Transfer", "X-Filename"):
+        for header in ("Host", "Origin", "Sec-Fetch-Site", "X-Journal-Token", "Content-Type", "Content-Length", "X-Confirm-Transfer", "X-Confirm-Restore", "X-Filename"):
             if len(self.headers.get_all(header, [])) > 1:
                 raise AppError("拒绝重复的请求头", 400)
         port = self.server.server_address[1]
@@ -115,7 +115,7 @@ class Handler(BaseHTTPRequestHandler):
         return content
 
     def json_body(self):
-        if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
             raise AppError("请求须使用 JSON", 415)
         try:
             raw = json.loads(self.body(), parse_constant=strict_json_constant, object_pairs_hook=unique_json_object)
@@ -126,7 +126,7 @@ class Handler(BaseHTTPRequestHandler):
         return raw
 
     def apple_upload(self):
-        if self.headers.get("Content-Type", "").split(";")[0] != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
+        if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/octet-stream" or self.headers.get("Transfer-Encoding"):
             raise AppError("Apple 导出须作为二进制文件上传", 415)
         try:
             size = int(self.headers.get("Content-Length", ""))
@@ -209,7 +209,9 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.strip("/").split("/")
         if method == "GET" and path == "/api/state":
             with store.lock:
-                snapshot = {"version": __version__, "today": datetime.date.today().isoformat(), "profile": store.profile(), "profile_version": store.profile_version(), "records": store.records(), "documents": store.documents(), "plans": store.plans(), "recipes": RECIPES, "allergens": ALLERGENS, "nutrition_restrictions": restrictions(store.profile(), store.records()), "audits": store.audits(), "model": store.setting("model"), "demo": bool(store.setting("demo")), "data_directory": str(store.directory), "nutrition_notice": NOTICE, "safety": EMERGENCY, "departments": CATALOG, "analyses": store.analyses()}
+                profile = store.profile()
+                records = store.records()
+                snapshot = {"version": __version__, "today": datetime.date.today().isoformat(), "profile": profile, "profile_version": store.profile_version(), "records": records, "documents": store.documents(), "plans": store.plans(), "recipes": RECIPES, "allergens": ALLERGENS, "nutrition_restrictions": restrictions(profile, records), "audits": store.audits(), "model": store.setting("model"), "demo": bool(store.setting("demo")), "data_directory": str(store.directory), "nutrition_notice": NOTICE, "safety": EMERGENCY, "departments": CATALOG, "analyses": store.analyses()}
                 with store.connection() as database:
                     snapshot["wearables"] = wearable_summary(database)
             snapshot["cloud"] = self.server.cloud.config()
@@ -299,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/transfer" and method == "POST":
             if self.headers.get("X-Confirm-Transfer") != "append-originals":
                 raise AppError("请确认只新增原件；互传不含病历、模型密钥或餐单", 400)
-            if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 raise AppError("资料互传须使用 JSON", 415)
             self.json_response(store.merge_documents(read_transfer(self.body(MAX_TRANSFER))))
         elif len(parts) == 3 and parts[1] == "documents":

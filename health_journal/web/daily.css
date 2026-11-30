@@ -238,4 +238,4 @@
   #daily-food-form .modal-footer { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important; } }
-@media print { .daily-page-heading .button, .daily-calendar, .daily-entry-actions, .daily-trend-filters, .daily-management, .daily-meal-empty { display: none !important; } .daily-layout { display: block; } .daily-meal-card, .daily-activity-card { break-inside: avoid; } }
+@media print { .section-subtabs, .daily-page-heading .button, .daily-calendar, .daily-entry-actions, .daily-trend-filters, .daily-management, .daily-meal-empty { display: none !important; } .daily-layout { display: block; } .daily-meal-card, .daily-activity-card { break-inside: avoid; } }

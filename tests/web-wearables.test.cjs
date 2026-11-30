@@ -28,6 +28,19 @@ function harness() {
   return { ui: context.WearableUI, listeners, windowListeners, requests, timers, data, modals, context, route(value) { route = value; }, renders: () => renders };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('failed trend query preserves dirty filter inputs and presents the error', async () => {
+  const app = harness();
+  const target = form('wearable-filter-form', [['metric', 'steps'], ['from', '2026-01-01'], ['to', '2026-01-04']]);
+  const pending = app.listeners.submit({ target, preventDefault() {} });
+  app.requests[0].reject(new Error('synthetic query failure'));
+  app.requests[1].resolve({ day: '2026-01-04', metrics: {} });
+  await pending;
+  assert.equal(target.dataset.dirty, 'true');
+  assert.equal(target.error.textContent, 'synthetic query failure');
+  assert.equal(target.controls[0].disabled, false);
+  assert.equal(app.ui.state.busy, false);
+});
 function snapshot(value = 100) { return { samples: 1, catalog: [{ id: 'steps', name: '步数', unit: '步' }], sources: [], metric: 'steps', from: '2026-01-02', to: '2026-01-02', daily: [{ day: '2026-01-02', value, count: 1, warning: '' }], meals: [], batches: [] }; }
 function form(id, fields) { const error = { textContent: '' }, controls = [{disabled:false}]; return { id, fields, dataset: { dirty: 'true' }, querySelectorAll: () => controls, querySelector: () => error, error, controls }; }
 

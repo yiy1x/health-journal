@@ -218,6 +218,16 @@ class CloudTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(AppError):
                 self.configure(**changes)
 
+    def test_document_links_include_ai_drafts_that_block_deletion(self):
+        document = self.store.add_document("synthetic meal.txt", b"synthetic food")
+        analysis = self.run_food(document_id=document["id"])
+        self.assertEqual(self.store.documents()[0]["links"], 1)
+        with self.assertRaises(AppError):
+            self.store.delete_document(document["id"])
+        self.store.delete_analysis(analysis["id"], analysis["version"])
+        self.assertEqual(self.store.documents()[0]["links"], 0)
+        self.store.delete_document(document["id"])
+
     def test_failed_config_save_cannot_rebind_key_to_previous_provider(self):
         consent = self.prepare()
         original = self.cloud.config()

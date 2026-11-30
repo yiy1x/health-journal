@@ -27,7 +27,7 @@ const navSections = [
   ]],
 ];
 const dailyTabs = [['wearables', '每日手记'], ['meals', '餐单参考']];
-const archiveTabs = [['timeline', '时间线'], ['departments', '科室档案'], ['documents', '原始资料'], ['trends', '指标趋势'], ['care', '用药与症状']];
+const archiveTabs = [['home', '档案总览'], ['timeline', '时间线'], ['departments', '科室档案'], ['documents', '原始资料'], ['trends', '指标趋势'], ['care', '用药与症状'], ['summary', '就医摘要']];
 const settingsTabs = [['settings', '档案与备份'], ['models', '模型连接']];
 function sectionTabs(items, current, ariaLabel) {
   return `<nav class="section-subtabs" aria-label="${ariaLabel}">${items.map(([id, label]) => `<a href="#${id}" class="${current === id ? 'active' : ''}" ${current === id ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
@@ -478,7 +478,7 @@ async function runCloud(approval, engine = 'api', task = state.aiTask) {
   finally { state.aiBusy = false; state.aiApproval = ''; if (engine === 'codex') await refresh(false).catch(() => {}); if (state.route === 'assistant' || state.route === 'models') render(); }
 }
 const views = {
-  home: () => homeView(),
+  home: () => sectionTabs(archiveTabs, 'home', '诊疗与资料视图') + homeView(),
   wearables: () => sectionTabs(dailyTabs, 'wearables', '日常记录视图') + (typeof WearableUI === 'undefined' ? empty('请刷新页面', '日常手记模块尚未加载') : WearableUI.view()),
   meals: () => sectionTabs(dailyTabs, 'meals', '日常记录视图') + mealWorkspaceView(),
   timeline: () => sectionTabs(archiveTabs, 'timeline', '诊疗与资料视图') + timelineView(),
@@ -487,7 +487,7 @@ const views = {
   trends: () => sectionTabs(archiveTabs, 'trends', '诊疗与资料视图') + trendsView(),
   care: () => sectionTabs(archiveTabs, 'care', '诊疗与资料视图') + careView(),
   assistant: assistantView,
-  summary: summaryView,
+  summary: () => sectionTabs(archiveTabs, 'summary', '诊疗与资料视图') + summaryView(),
   settings: () => sectionTabs(settingsTabs, 'settings', '设置与模型视图') + settingsView(),
   models: () => sectionTabs(settingsTabs, 'models', '设置与模型视图') + modelsView(),
 };
@@ -511,12 +511,14 @@ function recordFields(kind, data = {}) {
   return selectField('提醒类型', 'category', data.category || 'followup', [['followup', '随访 / 复诊'], ['check', '检查安排'], ['other', '其他事项']]) + `<label class="check-label"><input type="checkbox" name="done" ${data.done ? 'checked' : ''}>已经完成</label>`;
 }
 function recordForm(kind = 'visit', existing = null, documentId = '') {
+  if (modal.open && (modal.querySelector('form[data-saving="true"]') || modal.querySelector('form[data-dirty="true"]'))) { toast('请先保存或关闭当前对话框'); return false; }
   const record = existing || { kind, title: '', date: state.data.today, department: '', topic: '', source_label: '', verification: 'pending', document_id: documentId, data: {}, notes: '' };
   openModal(existing ? '编辑' + names[record.kind] : '新增健康记录', `<form id="record-form" data-id="${existing?.id || ''}"><div class="modal-body"><div class="form-grid">${existing ? `<input type="hidden" name="kind" value="${record.kind}">` : selectField('记录类型', 'kind', record.kind, Object.entries(names), 'id="kind-switch"')}${inputField('记录日期 *', 'date', record.date, 'date', `required ${record.kind !== 'reminder' ? `max="${state.data.today}"` : ''}`)}${inputField(record.kind === 'observation' ? '指标原名 *' : record.kind === 'medication' ? '药物名称 *' : '标题 *', 'title', record.title, 'text', 'required maxlength="120"')}${inputField('科室', 'department', record.department, 'text', 'maxlength="80" placeholder="例如：全科、口腔科"')}${inputField('健康主题（跨科关联）', 'topic', record.topic, 'text', 'maxlength="100" placeholder="例如：年度体检、口腔护理"')}<div id="specific-fields" class="form-grid full-span">${recordFields(record.kind, record.data)}</div><div class="form-section-title full-span">来源与核对</div>${selectField('关联原始资料', 'document_id', record.document_id || '', [['', '未关联原件'], ...state.data.documents.map(doc => [doc.id, doc.filename])])}${inputField('来源说明', 'source_label', record.source_label, 'text', 'maxlength="240" placeholder="如个人自述、某次报告的第 2 页"')}${textArea('补充记录（不自动视为诊断）', 'notes', record.notes)}<label class="check-label full-span acknowledgment"><input type="checkbox" name="verified" ${record.verification === 'verified' ? 'checked' : ''}>我已将录入内容与原件或实际测量核对（仅录入核对，不是医学验证）</label></div><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消', 'close-modal')}<button type="submit" class="button primary">${icon('check')}保存记录</button></div></form>`, 'record-modal');
   modal.querySelector('#record-form').dataset.version = existing?.version || '';
   const departmentInput = modal.querySelector('[name="department"]');
   departmentInput.setAttribute('list', 'department-names');
   departmentInput.insertAdjacentHTML('afterend', `<datalist id="department-names">${(state.data.departments || []).map(item => `<option value="${escape(item.name)}"></option>`).join('')}</datalist>`);
+  return true;
 }
 function detail(id) {
   const record = getRecord(id);
@@ -592,12 +594,12 @@ document.addEventListener('click', async event => {
     else if (action === 'open-specialty') { const index = state.data.departments.findIndex(item => item.name === target.dataset.name); const record = records().find(item => item.department === target.dataset.name); navigate('departments?' + (index >= 0 ? 'department=' + index : 'custom=' + encodeURIComponent(record?.id || ''))); }
     else if (action === 'close-specialty') navigate('departments');
     else if (action === 'specialty-group') { state.specialtyGroup = target.dataset.group; render(); }
-    else if (action === 'specialty-add') { recordForm(); modal.querySelector('[name="department"]').value = state.specialty; }
+    else if (action === 'specialty-add') { if (recordForm()) modal.querySelector('[name="department"]').value = state.specialty; }
     else if (action === 'open-inbox') { openModal('待分类与待核对资料', `<div class="modal-body">${state.data.documents.filter(doc => !doc.routing?.links.length || doc.routing.status !== 'confirmed').map(routingCard).join('') || '<p>没有待分类资料。</p>'}</div>`, 'record-modal'); }
     else if (action === 'route-document') routeModal(state.data.documents.find(doc => doc.id === id));
     else if (action === 'ai-route') { const item = state.data.analyses.find(item => item.id === id); routeModal(state.data.documents.find(doc => doc.id === item.document_id), item.result.departments); }
     else if (action === 'analyze-document') { const proceed = () => { selectTask('document'); state.aiDocument = id; state.aiText = ''; modal.close(); navigate('assistant?task=document'); }; if (canLeave(proceed)) proceed(); }
-    else if (action === 'review-excerpt') { const item = state.data.analyses.find(item => item.id === id), entry = item.result.excerpts[Number(target.dataset.index)]; recordForm('observation', null, item.document_id || ''); modal.querySelector('[name="title"]').value = entry.title; modal.querySelector('[name="department"]').value = entry.department; modal.querySelector('[name="date"]').value = ''; modal.querySelector('[name="source_label"]').value = ('AI 摘录候选，须对照原件：' + entry.location).slice(0, 240); modal.querySelector('[name="notes"]').value = '待核对原文：' + entry.quote; }
+    else if (action === 'review-excerpt') { const item = state.data.analyses.find(item => item.id === id), entry = item.result.excerpts?.[Number(target.dataset.index)]; if (!entry) throw new Error('摘录已失效，请重新打开草稿'); if (!recordForm('observation', null, item.document_id || '')) return; modal.querySelector('[name="title"]').value = entry.title; modal.querySelector('[name="department"]').value = entry.department; modal.querySelector('[name="date"]').value = ''; modal.querySelector('[name="source_label"]').value = ('AI 摘录候选，须对照原件：' + entry.location).slice(0, 240); modal.querySelector('[name="notes"]').value = '待核对原文：' + entry.quote; }
     else if (action === 'close-modal') closeModal();
     else if (action === 'confirm') { const callback = state.confirmation; state.confirmation = null; modal.close(); if (callback) await callback(); }
     else if (action === 'add') recordForm(target.dataset.kind || 'visit');
@@ -689,13 +691,32 @@ document.addEventListener('change', async event => {
     if (baseHelp) baseHelp.textContent = target.value === 'deepseek' ? 'DeepSeek 官方 OpenAI 兼容地址：https://api.deepseek.com（无需手填 /chat/completions）。' : '兼容 Chat Completions 的 HTTPS 接口；仅允许公网 443 端口，不要包含 /chat/completions。';
     if (model) {
       model.placeholder = target.value === 'deepseek' ? '例如 deepseek-flash 或 deepseek-v4-pro' : '填写服务商提供的具体模型 ID';
-      if (target.value === 'deepseek' && !model.value.trim()) model.value = 'deepseek-flash';
+      model.value = target.value === 'deepseek' ? 'deepseek-flash' : '';
     }
     const keyInput = document.querySelector('#cloud-config-form [name="api_key"]');
     if (keyInput) keyInput.value = '';
+    const visionInput = document.querySelector('#cloud-config-form [name="vision"]');
+    if (visionInput) visionInput.checked = false;
   }
   if (target.id === 'specialty-has-data') { state.specialtiesWithData = target.checked; document.querySelector('#specialty-results').innerHTML = specialtyFolders(); }
-  if (target.id === 'ai-upload') { const file = target.files[0]; target.value = ''; if (file) { try { if (file.size > 8 * 1024 * 1024) throw new Error('待分析附件最多 8 MB，请截取必要部分'); const doc = await request('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' }, body: file }); state.aiDocument = doc.id; await refresh(); toast('资料已保存在本机，尚未发送给模型'); } catch (error) { toast(error.message, true); } } }
+  if (target.id === 'ai-upload') {
+    const file = target.files[0]; target.value = '';
+    if (!file) return;
+    if (state.importBusy || state.aiBusy) { toast('正在处理另一份资料，请稍后再上传'); return; }
+    state.importBusy = true;
+    let saved = false;
+    try {
+      if (!file.size || file.size > 8 * 1024 * 1024) throw new Error('请选择非空附件，最多 8 MB');
+      const doc = await request('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' }, body: file });
+      saved = true; state.aiDocument = doc.id;
+      await refresh(); toast('资料已保存在本机，尚未发送给模型');
+    } catch (error) { toast(saved ? '原件已保存，但页面刷新失败。请刷新查看，不必重复上传。' : error.message, true); }
+    finally { state.importBusy = false; }
+  }
+  if (target.name === 'document_id' && target.closest('#cloud-analysis-form')) {
+    state.aiDocument = target.value;
+    render();
+  }
   if (target.id === 'kind-filter') state.kind = target.value;
   if (target.id === 'department-filter') state.department = target.value;
   if (target.id === 'topic-filter') state.topic = target.value;

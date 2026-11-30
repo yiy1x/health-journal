@@ -180,7 +180,7 @@ document.addEventListener('submit', event => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '1900-01-01' || date > today() || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date || !title || !content || content.length > 12000 || /\0|[\uD800-\uDFFF]/u.test(title + content)) throw new Error('请填写有效标题、日期和文字；不记录未来已发生的情况');
       const department = String(data.get('department'));
       const text = `${title}\n记录日期：${date}\n类别：${data.get('kind')}\n科室：${department || '未选择'}\n来源：个人自述 / 转述，未经临床核实；不代表诊断\n\n${content}\n`;
-      const name = `${date}-${title.replace(/[\u0000-\u001f\u007f-\u009f\ufeff/\\<>:"|?*]/g, '_').slice(0, 100)}.txt`;
+      const name = `${date}-${[...title.replace(/[\u0000-\u001f\u007f-\u009f\ufeff/\\<>:"|?*]/g, '_')].slice(0, 100).join('')}.txt`;
       const item = await core.makeDocument(name, new TextEncoder().encode(text));
       const merged = core.merge(state.documents, [item]); if (merged.added) await save(merged.documents);
       closeSheet(true); render(); notice(merged.added ? '随记已加密保存在手机' : '相同随记已存在，未重复保存');

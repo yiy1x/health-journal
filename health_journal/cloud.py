@@ -158,7 +158,7 @@ def strings(raw, key, limit=12):
 def parse_result(content, task):
     content = content.strip()
     if content.startswith("```"):
-        content = re.sub(r"^```(?:json)?\s*", "", content)
+        content = re.sub(r"^```(?:json)?\s*", "", content, flags=re.IGNORECASE)
         content = re.sub(r"\s*```$", "", content)
     try:
         raw = json.loads(content, parse_constant=strict_json_constant, object_pairs_hook=unique_json_object)
@@ -169,7 +169,7 @@ def parse_result(content, task):
             foods = raw.get("foods", [])
             if not isinstance(foods, list) or len(foods) > 20 or any(not isinstance(item, dict) for item in foods):
                 raise ValueError()
-            clean["foods"] = [{"name": text(item.get("name", ""), "食物", 120, True), "portion": text(item.get("portion", "无法从照片确定"), "份量", 240), "confidence": choice(item.get("confidence", "low"), ("low", "medium", "high"), "识别把握")} for item in foods if isinstance(item, dict)]
+            clean["foods"] = [{"name": text(item.get("name", ""), "食物", 120, True), "portion": text("无法从照片确定" if item.get("portion") is None else item["portion"], "份量", 240) or "无法从照片确定", "confidence": choice("low" if item.get("confidence") is None or item.get("confidence") == "" else item["confidence"], ("low", "medium", "high"), "识别把握")} for item in foods if isinstance(item, dict)]
             clean["suggestions"] = strings(raw, "suggestions")
         elif task == "document":
             links = raw.get("departments", [])
@@ -179,7 +179,7 @@ def parse_result(content, task):
             clean["departments"] = [{"name": choice(item.get("name"), NAMES, "科室"), "evidence": text(item.get("evidence", ""), "分类依据", 500, True)} for item in links if isinstance(item, dict)]
             if len({item["name"] for item in clean["departments"]}) != len(clean["departments"]):
                 raise ValueError()
-            clean["excerpts"] = [{"title": text(item.get("title", ""), "项目", 120, True), "quote": text(item.get("quote", ""), "原文摘录", 2000, True), "location": text(item.get("location", "未给出"), "原文位置", 120), "department": choice(item.get("department"), NAMES, "科室")} for item in entries if isinstance(item, dict)]
+            clean["excerpts"] = [{"title": text(item.get("title", ""), "项目", 120, True), "quote": text(item.get("quote", ""), "原文摘录", 2000, True), "location": text("未给出" if item.get("location") is None else item["location"], "原文位置", 120) or "未给出", "department": choice(item.get("department"), NAMES, "科室")} for item in entries if isinstance(item, dict)]
         else:
             clean["suggestions"] = strings(raw, "suggestions")
         return clean

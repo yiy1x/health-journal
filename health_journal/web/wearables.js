@@ -101,7 +101,8 @@
         const single = await app.request('/api/wearables?' + new URLSearchParams({ from: day, to: day, metric: 'steps', source: '' }));
         if (sequence === state.sequence) state.dashboard.meals = [...state.dashboard.meals, ...single.meals];
       }
-    } catch (error) { if (sequence === state.sequence) { state.error = error.message; state.dashboard = null; state.dayData = null; } }
+      return sequence === state.sequence;
+    } catch (error) { if (sequence === state.sequence) { state.error = error.message; state.dashboard = null; state.dayData = null; } return false; }
     finally { if (sequence === state.sequence) { state.loading = false; repaint(); } }
   }
   async function poll() {
@@ -239,10 +240,10 @@
           const saved = await app.request('/api/food', { method: form.dataset.version ? 'PUT' : 'POST', json: payload });
           committed = true; delete form.dataset.dirty; app.closeSavedModal?.(); app.toast('这一餐已保存到本机，未发送给模型'); state.query = null; state.day = saved.date; app.replaceDay?.(saved.date); await app.refresh(false); await load();
         } else if (form.id === 'daily-source-form') { state.choices[form.dataset.metric] = String(data.get('source') || ''); delete form.dataset.dirty; app.closeSavedModal?.(); await load(); }
-        else if (form.id === 'wearable-filter-form') { const query = Object.fromEntries(data); if (query.metric !== state.query?.metric) query.source = ''; await load(query); }
-        else { if (!state.job?.id) throw new Error('导入预览已失效，请重新选择文件'); await app.request('/api/wearables/commit', { method: 'POST', json: { id: state.job.id, metrics: data.getAll('metrics'), from: data.get('from'), to: data.get('to'), confirm: data.has('confirm') } }); await app.refresh(false); await poll(); await load(); app.toast('健康样本已保存；今天没有数据时可查看最近记录日'); }
+        else if (form.id === 'wearable-filter-form') { const query = Object.fromEntries(data); if (query.metric !== state.query?.metric) query.source = ''; if (!await load(query)) throw new Error(state.error || '查询已被更新，请重试'); }
+        else { if (!state.job?.id || state.job.state === 'completed') throw new Error('导入预览已使用或失效，请刷新查看'); const result = await app.request('/api/wearables/commit', { method: 'POST', json: { id: state.job.id, metrics: data.getAll('metrics'), from: data.get('from'), to: data.get('to'), confirm: data.has('confirm') } }); committed = true; delete form.dataset.dirty; state.job = { ...state.job, state: 'completed', result }; await app.refresh(false); await poll(); await load(); app.toast('健康样本已保存；今天没有数据时可查看最近记录日'); }
         delete form.dataset.dirty;
-      } catch (error) { if (committed) { state.error = '这一餐已保存，但页面刷新失败，请刷新查看，不必重复新增。'; app.toast(state.error, true); } else { const message = form.querySelector('.form-message'); if (message) message.textContent = error.message; else app.toast(error.message, true); } }
+      } catch (error) { if (committed) { state.error = (form.id === 'daily-food-form' ? '这一餐' : '健康样本') + '已保存，但页面刷新失败，请刷新查看，不必重复新增。'; app.toast(state.error, true); } else { const message = form.querySelector('.form-message'); if (message) message.textContent = error.message; else app.toast(error.message, true); } }
       finally { delete form.dataset.saving; controls.forEach(control => { control.disabled = false; }); state.busy = false; repaint(); }
     });
     window.addEventListener('hashchange', () => { if (app.route() !== 'wearables') { clearTimeout(state.timer); state.timer = null; state.entered = false; state.sequence++; state.pollSequence++; state.detailSequence++; state.loading = false; } });

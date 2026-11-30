@@ -1,4 +1,5 @@
 import datetime
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -104,7 +105,7 @@ def ollama_request(path, payload=None):
             if not isinstance(result, dict):
                 raise AppError("本机模型响应格式无效", 502)
             return result
-    except (OSError, urllib.error.URLError, ValueError, RecursionError):
+    except (OSError, http.client.HTTPException, urllib.error.URLError, ValueError, RecursionError):
         raise AppError("无法连接本机 Ollama（127.0.0.1:11434），请先启动服务并安装模型；档案功能仍可正常使用", 503)
 
 

@@ -14,6 +14,7 @@ const fixture = {
 
 function harness() {
   const listeners = {}, windowListeners = {}, modalListeners = {}, requests = [];
+  const elements = new Map();
   const root = { innerHTML: '' }, toast = {}, dirty = [];
   let saving = null;
   const modal = { open: false, innerHTML: '', querySelector: () => null, close() { this.open = false; }, showModal() { this.open = true; }, addEventListener(name, callback) { modalListeners[name] = callback; } };
@@ -26,6 +27,7 @@ function harness() {
     setTimeout: () => 1, clearTimeout() {},
     document: {
       querySelector(selector) {
+        if (elements.has(selector)) return elements.get(selector);
         if (selector === '#app') return root;
         if (selector === '#modal') return modal;
         if (selector === '#leave-modal') return leaveModal;
@@ -42,13 +44,13 @@ function harness() {
     },
     window: { addEventListener(name, callback) { windowListeners[name] = callback; }, scrollTo() {} },
     FormData: class extends URLSearchParams { constructor(form) { super(form.controls.some(control => control.disabled) ? [] : form.fields); } },
-    fetch: (url, options) => new Promise(resolve => { requests.push({ url, options, resolve: body => resolve({ ok: true, json: async () => body }) }); }),
+    fetch: (url, options) => new Promise((resolve, reject) => { requests.push({ url, options, reject, resolve: body => resolve({ ok: true, json: async () => body }) }); }),
   });
   const run = expression => vm.runInContext(expression, context);
   vm.runInContext(source, context);
   run(`state.data=${JSON.stringify(fixture)}`);
   requests.shift();
-  return { run, context, root, modal, leaveModal, leaveListeners, listeners, windowListeners, modalListeners, requests, dirty, location, saving(value) { saving = value; } };
+  return { run, context, root, modal, leaveModal, leaveListeners, listeners, windowListeners, modalListeners, requests, dirty, location, elements, saving(value) { saving = value; } };
 }
 
 function form(id, fields, dataset = {}) {
@@ -58,6 +60,76 @@ function form(id, fields, dataset = {}) {
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('all archive pages provide links to overview and medical summary outside hidden sidebar', () => {
+  const app = harness();
+  for (const route of ['home', 'timeline', 'departments', 'documents', 'trends', 'care', 'summary']) {
+    const html = app.run(`views['${route}']()`);
+    const navigation = html.slice(0, html.indexOf('</nav>'));
+    assert.ok(navigation.includes('href="#home"'), route);
+    assert.ok(navigation.includes('href="#summary"'), route);
+    assert.ok(navigation.includes(`href="#${route}" class="active"`), route);
+  }
+});
+
+test('switching providers resets the previous model and image capability', async () => {
+  const app = harness();
+  app.run(`state.data.cloud={providers:[{id:'deepseek',base_url:'https://api.deepseek.com'},{id:'custom',base_url:''}]}`);
+  const base = { value: '' }, model = { value: 'old-provider-model' }, key = { value: 'synthetic-key' }, vision = { checked: true };
+  app.elements.set('#cloud-base', base); app.elements.set('#cloud-model', model);
+  app.elements.set('#cloud-config-form [name="api_key"]', key); app.elements.set('#cloud-config-form [name="vision"]', vision);
+  await app.listeners.change[0]({ target: { id: 'cloud-provider', value: 'deepseek' } });
+  assert.equal(model.value, 'deepseek-flash');
+  assert.equal(base.value, 'https://api.deepseek.com');
+  assert.equal(key.value, '');
+  assert.equal(vision.checked, false);
+  await app.listeners.change[0]({ target: { id: 'cloud-provider', value: 'custom' } });
+  assert.equal(model.value, '');
+  assert.equal(base.readOnly, false);
+});
+
+test('AI attachment upload rejects concurrent uploads and blocks navigation until complete', async () => {
+  const app = harness();
+  const file = { name: 'synthetic.txt', size: 8 };
+  const upload = () => app.listeners.change[0]({ target: { id: 'ai-upload', value: 'synthetic', files: [file] } });
+  const pending = upload();
+  assert.equal(app.run('state.importBusy'), true);
+  app.run(`navigate('settings')`);
+  assert.equal(app.location.hash, '#home');
+  await upload();
+  assert.equal(app.requests.length, 1);
+  app.requests[0].resolve({ id: 'synthetic-doc' }); await tick();
+  app.requests[1].resolve(fixture); await pending;
+  assert.equal(app.run('state.aiDocument'), 'synthetic-doc');
+  assert.equal(app.run('state.importBusy'), false);
+});
+
+test('AI upload reports saved state accurately if refresh fails', async () => {
+  const app = harness();
+  const pending = app.listeners.change[0]({ target: { id: 'ai-upload', value: '', files: [{ name: 'synthetic.txt', size: 8 }] } });
+  app.requests[0].resolve({ id: 'synthetic-doc' }); await tick();
+  app.requests[1].reject(new Error('synthetic offline')); await pending;
+  assert.equal(app.run('state.importBusy'), false);
+  assert.match(app.run('document.querySelector("#toast").textContent'), /已保存/);
+});
+
+test('attachment selection updates its visible filename without losing text draft', async () => {
+  const app = harness();
+  app.location.hash = '#assistant';
+  app.run(`state.aiText='synthetic retained text';state.data.documents=[{id:'doc',filename:'synthetic selected.txt'}]`);
+  await app.listeners.change[0]({ target: { name: 'document_id', value: 'doc', closest: () => ({}) } });
+  assert.ok(app.root.innerHTML.includes('synthetic selected.txt'));
+  assert.equal(app.run('state.aiText'), 'synthetic retained text');
+});
+
+test('record form cannot overwrite a dirty dialog or crash when creation is refused', () => {
+  const app = harness();
+  app.modal.open = true;
+  app.modal.innerHTML = 'synthetic unsaved input';
+  app.modal.querySelector = selector => selector.includes('data-dirty') ? { dataset: { dirty: 'true' } } : null;
+  assert.equal(app.run('recordForm()'), false);
+  assert.equal(app.modal.innerHTML, 'synthetic unsaved input');
+});
 
 test('Codex engine switching resets sharing and closes old consent', () => {
   const app = harness();

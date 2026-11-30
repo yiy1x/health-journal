@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'health-journal-phone-1.2.1-release2';
+const CACHE = 'health-journal-phone-1.2.1-release3';
 const ASSETS = ['./', './index.html', './phone.css', './phone.js', './core.js', './db.js', './manifest.webmanifest', './icon.svg', './catalog.json', './LICENSE.txt'];
 const approved = new Set(ASSETS.map(path => new URL(path, self.registration.scope).href));
 self.addEventListener('install', event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS))));

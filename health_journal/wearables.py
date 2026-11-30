@@ -132,6 +132,10 @@ class Wearables:
             raise AppError("请选择 Apple 健康导出的 ZIP 或主 XML")
         with self.lock:
             self.expire()
+            if self.job and self.job["state"] in ("completed", "error", "cancelled"):
+                self.job["timer"].cancel()
+                self.job["temporary"].cleanup()
+                self.job = None
             if self.closed or self.job:
                 raise AppError("已有待处理导入，请完成或取消后再导入", 409)
             temporary = tempfile.TemporaryDirectory(prefix=".health-import-", dir=self.store.directory)

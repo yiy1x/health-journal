@@ -331,6 +331,15 @@ class WearableStoreTests(unittest.TestCase):
             self.manager.cancel("not-owner")
         self.assertEqual(self.manager.status()["state"], "ready")
 
+    def test_new_import_can_start_after_completed_job_without_manual_close(self):
+        first = self.preview()
+        self.commit()
+        second = self.manager.reserve("next-synthetic.xml")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertFalse(Path(first["temporary"].name).exists())
+        self.manager.upload_failed(second)
+        self.assertEqual(self.manager.status()["state"], "idle")
+
     def test_backup_restore_v3_and_tamper_rejection(self):
         self.preview(); self.commit()
         backup = self.store.backup()
