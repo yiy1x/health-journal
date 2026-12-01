@@ -7,13 +7,13 @@ const state = {
   assistant: null, thinking: false, useModel: false, models: [], confirmation: null,
   aiEngine: 'api', aiActiveEngine: '', aiApproval: '', aiTask: 'breakfast', aiText: '', aiDocument: '', aiProfile: false, aiRecords: false, aiBusy: false, aiError: '',
   codexControlBusy: false, codexCancelBusy: false, codexError: '',
-  importBusy: false, failedImports: [], taskDrafts: {}, leaveCallback: null, locationHash: '',
+  importBusy: false, failedImports: [], taskDrafts: {}, leaveCallback: null, locationHash: '', previewURLs: [], previewSeq: 0,
   analysisId: '', specialty: '', specialtyQuery: '', specialtyGroup: '', specialtiesWithData: false,
 };
 const names = { visit: '就诊', observation: '检验指标', medication: '用药', symptom: '症状', condition: '健康问题', reminder: '随访提醒' };
 const routes = [
   ['wearables', '日常手记', 'bowl'],
-  ['home', '档案总览', 'home'], ['departments', '科室档案', 'heart'], ['timeline', '诊疗时间线', 'timeline'], ['documents', '原始资料', 'folder'], ['trends', '指标趋势', 'chart'], ['care', '用药与症状', 'heart'], ['meals', '餐单参考', 'bowl'], ['assistant', 'AI 助理', 'spark'], ['summary', '就医摘要', 'file'], ['models', '模型连接', 'spark'], ['settings', '设置与备份', 'settings'],
+  ['home', '档案总览', 'home'], ['departments', '科室档案', 'heart'], ['timeline', '诊疗记录', 'timeline'], ['documents', '报告原件', 'folder'], ['trends', '指标趋势', 'chart'], ['care', '用药与症状', 'heart'], ['meals', '餐单参考', 'bowl'], ['assistant', 'AI 助理', 'spark'], ['summary', '就医摘要', 'file'], ['models', '模型连接', 'spark'], ['settings', '设置与备份', 'settings'],
 ];
 const navSections = [
   ['日常记录', [
@@ -26,11 +26,24 @@ const navSections = [
     ['summary', '就医摘要', 'file', ['summary']],
   ]],
 ];
-const dailyTabs = [['wearables', '每日手记'], ['meals', '餐单参考']];
-const archiveTabs = [['home', '档案总览'], ['timeline', '时间线'], ['departments', '科室档案'], ['documents', '原始资料'], ['trends', '指标趋势'], ['care', '用药与症状'], ['summary', '就医摘要']];
+const dailyTabs = [['wearables', '每日手记'], ['wearables?tab=review', '近期回顾'], ['meals', '餐单参考']];
+function dailySectionTabs(current) {
+  const day = typeof WearableUI !== 'undefined' && WearableUI.state?.day || state.data.today;
+  const destination = route => route.startsWith('wearables') ? route + (route.includes('?') ? '&' : '?') + 'date=' + encodeURIComponent(day) : route;
+  return sectionTabs(dailyTabs.map(([route, label]) => [destination(route), label]), destination(current), '日常记录视图');
+}
+const archiveTabs = [
+  ['home', '档案总览', true],
+  ['documents', '报告原件'],
+  ['timeline', '诊疗记录'],
+  ['trends', '指标趋势'],
+  ['care', '用药与症状'],
+  ['departments', '按科室看'],
+  ['summary', '就医摘要', true],
+];
 const settingsTabs = [['settings', '档案与备份'], ['models', '模型连接']];
-function sectionTabs(items, current, ariaLabel) {
-  return `<nav class="section-subtabs" aria-label="${ariaLabel}">${items.map(([id, label]) => `<a href="#${id}" class="${current === id ? 'active' : ''}" ${current === id ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
+function sectionTabs(items, current, ariaLabel, mobileOnly = false) {
+  return `<nav class="section-subtabs" aria-label="${ariaLabel}"${mobileOnly ? ' data-mobile-only="true"' : ''}>${items.map(([id, label, tabMobileOnly]) => `<a href="#${id}" class="${current === id ? 'active' : ''}"${tabMobileOnly ? ' data-mobile-only="true"' : ''}${current === id ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav>`;
 }
 function routeGroup(route) {
   if (['wearables', 'meals', 'assistant'].includes(route)) return '日常记录';
@@ -76,6 +89,7 @@ function button(label, action, extra = '', type = 'secondary', iconName = '') { 
 function sourceLine(record) { const doc = state.data.documents.find(item => item.id === record.document_id); return doc ? `${icon('file')} ${escape(doc.filename)}` : `${icon('file')} ${escape(record.source_label || '手工录入，未附原件')}`; }
 function empty(title, description, action = '') { return `<div class="empty-state">${icon('folder')}<h3>${escape(title)}</h3><p>${escape(description)}</p>${action}</div>`; }
 function alertBox(message, tone = 'notice') { return `<div class="alert ${tone}">${icon(tone === 'danger' ? 'warning' : 'lock')}<div>${escape(message)}</div></div>`; }
+function quietNote(message) { return `<p class="quiet-hint">${icon('lock')}<span>${escape(message)}</span></p>`; }
 async function request(path, options = {}) {
   const headers = { 'X-Journal-Token': token, ...options.headers };
   if (options.json !== undefined) { headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(options.json); delete options.json; }
@@ -98,7 +112,8 @@ function canLeave(callback = () => {}) {
   if (state.importBusy) { toast('正在导入原件，请稍候'); return false; }
   if (document.querySelector('#app form[data-saving="true"], dialog[open] form[data-saving="true"]')) { toast('正在保存或准备请求，请稍后再切换页面'); return false; }
   const forms = dirtyForms();
-  if (forms.length) { confirmDiscard(forms, callback); return false; }
+  const hasQuick = typeof WearableUI !== 'undefined' && state.route === 'wearables' && Boolean(WearableUI.hasQuickDraft?.());
+  if (forms.length || hasQuick) { confirmDiscard(forms, () => { if (hasQuick) WearableUI.clearQuickDrafts?.(); callback(); }); return false; }
   return true;
 }
 function routeState(hash, data) {
@@ -157,24 +172,71 @@ function observationGroups() {
   for (const record of records('observation')) { const key = JSON.stringify([record.title, record.data.unit, record.data.lab]); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(record); }
   return [...groups.values()];
 }
+function finiteOrNull(value) { return typeof value === 'number' && Number.isFinite(value) ? value : null; }
+function referenceBounds(usable) {
+  if (!usable.length) return null;
+  const firstLow = finiteOrNull(usable[0].data.reference_low), firstHigh = finiteOrNull(usable[0].data.reference_high);
+  if (firstLow === null || firstHigh === null) return null;
+  if (firstLow !== null && firstHigh !== null && firstLow > firstHigh) return null;
+  for (const item of usable) {
+    if (finiteOrNull(item.data.reference_low) !== firstLow || finiteOrNull(item.data.reference_high) !== firstHigh) return null;
+  }
+  return { low: firstLow, high: firstHigh };
+}
+function rangeBar(record) {
+  if (!record || record.verification !== 'verified' || record.data.comparator !== '=') return '';
+  const value = finiteOrNull(record.data.value), low = finiteOrNull(record.data.reference_low), high = finiteOrNull(record.data.reference_high);
+  if (value === null || (low === null && high === null)) return '';
+  if (low !== null && high !== null && low > high) return '';
+  const anchors = [value, low, high].filter(number => number !== null);
+  const minAnchor = Math.min(...anchors), maxAnchor = Math.max(...anchors);
+  const span = maxAnchor - minAnchor || Math.max(Math.abs(value) * 0.25, 1);
+  const domainMin = minAnchor - span * 0.28, domainMax = maxAnchor + span * 0.28;
+  if (![domainMin, domainMax, domainMax - domainMin].every(Number.isFinite) || domainMax <= domainMin) return '';
+  const left = 24, right = 616, trackY = 38;
+  const position = amount => left + (amount - domainMin) / (domainMax - domainMin) * (right - left);
+  const bandStart = position(low !== null ? low : domainMin), bandEnd = position(high !== null ? high : domainMax);
+  const valueX = position(value);
+  const outside = (low !== null && value < low) || (high !== null && value > high);
+  const marker = outside ? `<polygon points="${valueX},${trackY - 8} ${valueX + 8},${trackY} ${valueX},${trackY + 8} ${valueX - 8},${trackY}" class="range-marker out"/>` : `<circle cx="${valueX}" cy="${trackY}" r="7" class="range-marker"/>`;
+  const boundText = low !== null && high !== null ? `参考 ${numeric(low)} ～ ${numeric(high)}` : low !== null ? `参考 ≥ ${numeric(low)}` : `参考 ≤ ${numeric(high)}`;
+  const tightTicks = low !== null && high !== null && Math.abs(position(high) - position(low)) < 48;
+  const tickLabels = tightTicks ? `<text x="${(position(low) + position(high)) / 2}" y="${trackY + 28}" text-anchor="middle">${numeric(low)}～${numeric(high)}</text>` : `${low !== null ? `<text x="${position(low)}" y="${trackY + 28}" text-anchor="middle">${numeric(low)}</text>` : ''}${high !== null ? `<text x="${position(high)}" y="${trackY + 28}" text-anchor="middle">${numeric(high)}</text>` : ''}`;
+  return `<div class="range-bar-wrap"><svg class="range-bar-chart" viewBox="0 0 640 82" role="img" aria-label="${escape(record.title)} ${numeric(value)} ${escape(record.data.unit)}，${boundText}"><rect x="${left}" y="${trackY - 5}" width="${right - left}" height="10" rx="5" class="range-track"/><rect x="${bandStart}" y="${trackY - 6}" width="${Math.max(4, bandEnd - bandStart)}" height="12" rx="5" class="range-band"/>${low !== null ? `<line x1="${position(low)}" y1="${trackY - 12}" x2="${position(low)}" y2="${trackY + 12}" class="range-tick"/>` : ''}${high !== null ? `<line x1="${position(high)}" y1="${trackY - 12}" x2="${position(high)}" y2="${trackY + 12}" class="range-tick"/>` : ''}${tickLabels}${marker}<text x="${valueX}" y="${trackY - 16}" text-anchor="middle" class="range-value ${outside ? 'out' : ''}">${numeric(value)} ${escape(record.data.unit)}</text></svg><div class="range-bar-meta"><span>原报告${boundText} ${escape(record.data.unit)}</span><span>${outside ? '超出已录参考界限 · 仅对照原报告，非诊断标准' : '位于已录参考界限内 · 非诊断标准'}</span></div></div>`;
+}
 function chart(group, large = false) {
   const usable = (group || []).filter(item => item.verification === 'verified' && item.data.comparator === '=').sort((first, second) => first.date.localeCompare(second.date));
   if (!group?.length) return empty('还没有检验指标', '上传检查报告或手动录入后，这里会展示可追溯的指标趋势。');
-  if (usable.length < 2) return empty('再记录一次，就能看见变化', '同名、同单位、同机构/方法的已核对精确值至少需要两条。');
+  if (usable.length < 2) {
+    const singleBar = usable.length === 1 ? rangeBar(usable[0]) : '';
+    return singleBar ? `${singleBar}<p class="single-point-note">同名、同单位、同机构/方法的已核对精确值至少需要两条，录入第二次后即可显示趋势折线。</p>` : empty('再记录一次，就能看见变化', '同名、同单位、同机构/方法的已核对精确值至少需要两条。');
+  }
   const width = 700, height = large ? 300 : 220, left = 53, right = 30, top = 30, bottom = 40;
   const values = usable.map(item => item.data.value);
-  const low = values.reduce((minimum, value) => Math.min(minimum, value), Infinity), high = values.reduce((maximum, value) => Math.max(maximum, value), -Infinity), spread = high - low || Math.max(Math.abs(high) * 0.1, 1);
-  const minimum = low - spread * 0.35, maximum = high + spread * 0.35;
-  if (![minimum, maximum, maximum - minimum].every(Number.isFinite)) return empty('数值量级过大，暂不绘图', '原始录入值仍保留在记录列表中，请先核对单位与数值。');
+  const bounds = referenceBounds(usable);
+  const extent = [...values];
+  if (bounds?.low !== null && bounds?.low !== undefined) extent.push(bounds.low);
+  if (bounds?.high !== null && bounds?.high !== undefined) extent.push(bounds.high);
+  const low = extent.reduce((minimum, value) => Math.min(minimum, value), Infinity), high = extent.reduce((maximum, value) => Math.max(maximum, value), -Infinity), spread = high - low || Math.max(Math.abs(high) * 0.1, 1);
+  const minimum = low - spread * 0.3, maximum = high + spread * 0.3;
+  if (![minimum, maximum, maximum - minimum].every(Number.isFinite) || maximum <= minimum) return empty('数值量级过大，暂不绘图', '原始录入值仍保留在记录列表中，请先核对单位与数值。');
   const firstTime = Date.parse(usable[0].date), lastTime = Date.parse(usable.at(-1).date);
   const xPosition = (item, index) => left + (lastTime > firstTime ? (Date.parse(item.date) - firstTime) / (lastTime - firstTime) : index / (usable.length - 1)) * (width - left - right);
   const yPosition = value => top + (maximum - value) / (maximum - minimum) * (height - top - bottom);
   const coordinates = usable.map((item, index) => [xPosition(item, index), yPosition(item.data.value)]);
+  let refBand = '';
+  if (bounds) {
+    const bandTop = bounds.high !== null ? yPosition(bounds.high) : top;
+    const bandBottom = bounds.low !== null ? yPosition(bounds.low) : height - bottom;
+    if (bandBottom > bandTop) refBand += `<rect x="${left}" y="${bandTop}" width="${width - left - right}" height="${bandBottom - bandTop}" class="ref-band"/>`;
+    if (bounds.high !== null) refBand += `<line x1="${left}" y1="${yPosition(bounds.high)}" x2="${width - right}" y2="${yPosition(bounds.high)}" class="ref-limit"/><text x="${width - right}" y="${yPosition(bounds.high) - 5}" text-anchor="end" class="ref-label">参考上限 ${numeric(bounds.high)}</text>`;
+    if (bounds.low !== null && bounds.low !== bounds.high) refBand += `<line x1="${left}" y1="${yPosition(bounds.low)}" x2="${width - right}" y2="${yPosition(bounds.low)}" class="ref-limit"/><text x="${width - right}" y="${yPosition(bounds.low) + 12}" text-anchor="end" class="ref-label">参考下限 ${numeric(bounds.low)}</text>`;
+  }
   const grid = Array.from({ length: 4 }, (value, index) => { const amount = minimum + (maximum - minimum) * (index / 3); const position = yPosition(amount); return `<line x1="${left}" y1="${position}" x2="${width - right}" y2="${position}" class="grid-line"/><text x="${left - 12}" y="${position + 4}" text-anchor="end">${numeric(Number(amount.toPrecision(3)))}</text>`; }).join('');
   const line = coordinates.map((point, index) => `${index ? 'L' : 'M'}${point[0]},${point[1]}`).join(' ');
   const area = `${line} L${coordinates.at(-1)[0]},${height - bottom} L${coordinates[0][0]},${height - bottom}Z`;
   const tickStep = Math.max(1, Math.ceil(usable.length / 6));
-  return `<svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(usable[0].title)}趋势，详细数值见记录列表">${grid}<path d="${area}" class="chart-area"/><path d="${line}" class="chart-line"/>${usable.map((item, index) => `<circle cx="${coordinates[index][0]}" cy="${coordinates[index][1]}" r="4.5" class="chart-point"><title>${escape(item.date)}：${escape(item.data.value)} ${escape(item.data.unit)}</title></circle>${index % tickStep === 0 || index === usable.length - 1 ? `<text x="${coordinates[index][0]}" y="${height - 12}" text-anchor="middle">${fmtDate(item.date, true)}</text>` : ''}`).join('')}</svg>`;
+  return `<svg class="trend-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escape(usable[0].title)}趋势，详细数值见记录列表">${refBand}${grid}${bounds ? '' : `<path d="${area}" class="chart-area"/>`}<path d="${line}" class="chart-line"/>${usable.map((item, index) => { const [cx, cy] = coordinates[index]; const itemLow = finiteOrNull(item.data.reference_low), itemHigh = finiteOrNull(item.data.reference_high); const out = (itemLow !== null && item.data.value < itemLow) || (itemHigh !== null && item.data.value > itemHigh); const point = out ? `<polygon points="${cx},${cy - 6} ${cx + 6},${cy} ${cx},${cy + 6} ${cx - 6},${cy}" class="chart-point out"><title>${escape(item.date)}：${escape(item.data.value)} ${escape(item.data.unit)}（超出原报告参考界限）</title></polygon>` : `<circle cx="${cx}" cy="${cy}" r="4.5" class="chart-point"><title>${escape(item.date)}：${escape(item.data.value)} ${escape(item.data.unit)}</title></circle>`; return `${point}${index % tickStep === 0 || index === usable.length - 1 ? `<text x="${cx}" y="${height - 12}" text-anchor="middle">${fmtDate(item.date, true)}</text>` : ''}`; }).join('')}</svg>`;
 }
 function header(title, subtitle, actions = '') { return `<div class="page-heading"><div><h1>${title}</h1><p>${subtitle}</p></div><div class="heading-actions">${actions}</div></div>`; }
 function render() {
@@ -186,18 +248,19 @@ function render() {
   if (view.route === 'care') state.care = view.care;
   state.locationHash = location.hash;
   if (state.route === 'wearables' && typeof WearableUI !== 'undefined') WearableUI.enter();
-  const label = routes.find(item => item[0] === state.route)[1];
+  const label = state.route === 'wearables' && typeof WearableUI !== 'undefined' && WearableUI.requestedTab?.() === 'review' ? '近期回顾' : routes.find(item => item[0] === state.route)[1];
   document.title = label + ' · 知己健康手记';
   const pendingDot = records().some(item => item.verification === 'pending' && item.kind !== 'reminder');
   const modelReady = state.data.cloud?.has_key || state.data.codex?.has_key;
   const activeModelName = state.data.cloud?.has_key ? state.data.cloud.model : state.data.codex?.has_key ? state.data.codex.model : '';
   const navHtml = navSections.map(([groupName, items]) => `<div class="nav-group"><div class="workspace-label">${groupName}</div>${items.map(([id, name, symbol, members]) => { const active = members.includes(state.route); return `<a href="#${id}" class="nav-item ${active ? 'active' : ''}" ${active ? 'aria-current="page"' : ''}>${icon(symbol)}<span>${name}</span>${id === 'timeline' && pendingDot ? '<span class="nav-dot"></span>' : ''}</a>`; }).join('')}</div>`).join('');
   const settingsActive = ['settings', 'models'].includes(state.route);
-  root.innerHTML = `<aside class="sidebar"><a class="brand" href="#wearables"><span class="brand-icon">${icon('file')}</span><span><strong>知己</strong><small>健康手记</small></span></a><nav aria-label="主要导航">${navHtml}</nav><div class="sidebar-utility"><a href="#settings" class="nav-item ${settingsActive ? 'active' : ''}" ${settingsActive ? 'aria-current="page"' : ''}>${icon('settings')}<span>设置与模型</span></a></div><div class="sidebar-bottom">${icon('lock')}<div><strong>本地档案 · 云端可选</strong><small>每次外发，先由你确认</small></div></div><div class="sidebar-version">本地版 ${escape(state.data.version)}${state.data.demo ? ' · 合成演示' : ''}</div></aside><div class="workspace"><div class="topbar"><div class="breadcrumb">${routeGroup(state.route)} <span>/</span> ${label}</div><div class="topbar-right">${state.data.demo ? badge('合成演示档案', 'amber') : ''}<a class="local-indicator" href="#models"><i></i> ${modelReady ? `模型：${escape(activeModelName || '已配置')}` : '本地模式 · 配置模型'}</a><a class="avatar" href="#settings" aria-label="打开个人设置">${escape(state.data.profile.name.slice(0, 1) || '我')}</a></div></div><main id="main-content" tabindex="-1">${views[state.route]()}</main><footer class="page-footer"><span>记录事实，保留依据。辅助整理不代替医生。</span><span>${icon('lock')} 档案本地保存，云端分析逐次确认</span></footer></div>`;
-  root.innerHTML += `<nav class="mobile-nav" aria-label="手机导航"><a href="#wearables" ${['wearables', 'meals'].includes(state.route) ? 'aria-current="page"' : ''}>${icon('bowl')}<span>日常</span></a><a href="#timeline" ${['home', 'timeline', 'departments', 'documents', 'trends', 'care', 'summary'].includes(state.route) ? 'aria-current="page"' : ''}>${icon('folder')}<span>档案</span></a>${button(icon('camera') + '<span>导入</span>', 'upload', '', 'mobile-capture')}<a href="#assistant" ${state.route === 'assistant' ? 'aria-current="page"' : ''}>${icon('spark')}<span>助理</span></a><a href="#settings" ${settingsActive ? 'aria-current="page"' : ''}>${icon('settings')}<span>设置</span></a></nav>`;
+  const sidebarPrivacy = state.route === 'wearables' ? '' : `<div class="sidebar-bottom">${icon('lock')}<div><strong>本地档案 · 云端可选</strong><small>每次外发，先由你确认</small></div></div>`;
+  root.innerHTML = `<aside class="sidebar"><a class="brand" href="#wearables"><span class="brand-icon">${icon('file')}</span><span><strong>知己</strong><small>健康手记</small></span></a><nav aria-label="主要导航">${navHtml}</nav><div class="sidebar-utility"><a href="#settings" class="nav-item ${settingsActive ? 'active' : ''}" ${settingsActive ? 'aria-current="page"' : ''}>${icon('settings')}<span>设置与模型</span></a></div>${sidebarPrivacy}<div class="sidebar-version">本地版 ${escape(state.data.version)}${state.data.demo ? ' · 合成演示' : ''}</div></aside><div class="workspace"><div class="topbar"><div class="breadcrumb">${routeGroup(state.route)} <span>/</span> ${label}</div><div class="topbar-right">${state.data.demo ? badge('合成演示档案', 'amber') : ''}<a class="local-indicator" href="#models"><i></i> ${modelReady ? `模型：${escape(activeModelName || '已配置')}` : '模型设置'}</a><a class="avatar" href="#settings" aria-label="打开个人设置">${escape(state.data.profile.name.slice(0, 1) || '我')}</a></div></div><main id="main-content" tabindex="-1">${views[state.route]()}</main><footer class="page-footer"><span>记录事实，保留依据；辅助整理不代替医生。</span></footer></div><nav class="mobile-nav" aria-label="手机导航"><a href="#wearables" ${['wearables', 'meals'].includes(state.route) ? 'aria-current="page"' : ''}>${icon('bowl')}<span>日常</span></a><a href="#timeline" ${['home', 'timeline', 'departments', 'documents', 'trends', 'care', 'summary'].includes(state.route) ? 'aria-current="page"' : ''}>${icon('folder')}<span>档案</span></a>${button(icon('camera') + '<span>上传</span>', 'upload', '', 'mobile-capture')}<a href="#assistant" ${state.route === 'assistant' ? 'aria-current="page"' : ''}>${icon('spark')}<span>助理</span></a><a href="#settings" ${settingsActive ? 'aria-current="page"' : ''}>${icon('settings')}<span>设置</span></a></nav>`;
   const navigation = document.querySelector('.sidebar nav');
   const activeLink = navigation.querySelector('.active');
   if (activeLink && navigation.scrollWidth > navigation.clientWidth) navigation.scrollLeft = activeLink.offsetLeft - navigation.offsetLeft - (navigation.clientWidth - activeLink.offsetWidth) / 2;
+  if (state.route === 'wearables' && typeof WearableUI !== 'undefined') WearableUI.hydrateThumbs(WearableUI.state.day || state.data.today);
 }
 function homeView() {
   const groups = observationGroups(), group = groups[0] || [], latest = group[0];
@@ -205,23 +268,33 @@ function homeView() {
   const waiting = records().filter(record => record.verification === 'pending' && record.kind !== 'reminder');
   const recent = records().filter(record => record.kind !== 'observation' && record.kind !== 'reminder').slice(0, 4);
   const date = new Date(state.data.today + 'T12:00:00').toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
-  return `${header(state.data.profile.name ? `你好，${escape(state.data.profile.name)}` : '我的健康档案', `${date} · 就诊、检查与随访记录。`, button('导入资料', 'upload', '', 'secondary', 'upload') + button('新增记录', 'add', '', 'primary', 'plus'))}
-    <section class="overview-banner"><div class="banner-copy"><h2>就诊记录和检查报告，<br>在这里一起管理。</h2><p>按日期和科室查找资料，复诊时可以生成摘要。<br>刚开始用？先导入报告，或手动添加一条记录。</p><a href="#timeline" class="text-link">查看诊疗时间线 ${icon('arrow')}</a></div><div class="journal-art" aria-hidden="true"><div class="art-sheet back"></div><div class="art-sheet front"><div class="art-sheet-title"><span class="art-cross">＋</span><span>个人健康档案<small>记录与原件分别保存</small></span></div><div class="art-timeline"><i></i><span>就诊记录</span><i></i><span>检查报告</span><i></i><span>随访事项</span></div><div class="art-stamp">${icon('lock')} 本机保存</div></div><span class="art-leaf leaf-one"></span><span class="art-leaf leaf-two"></span></div></section>
-    <section class="stat-strip" aria-label="档案概况">${[[records('visit').length, '次就诊记录', 'timeline'], [records('observation').length, '条检验指标', 'trends'], [state.data.documents.length, '份原始资料', 'documents'], [waiting.length, '条等待核对', 'timeline']].map(([count, title, route]) => `<a href="#${route}"><strong>${count}<small>${title}</small></strong>${icon(route === 'documents' ? 'folder' : route === 'trends' ? 'chart' : 'file')}</a>`).join('')}</section>
+  const profile = state.data.profile;
+  const isBlankVault = !state.data.records.length && !state.data.documents.length;
+  const profileDone = Boolean(profile.name || profile.birth_date || profile.allergies.length || profile.clinical_diet || profile.diet_acknowledged);
+  const dailyDone = Boolean((state.data.wearables?.samples || 0) > 0);
+  const hero = isBlankVault ? `<section class="onboarding-card"><div class="onboarding-head"><div><h2>从这三步开始建档</h2><p>资料只保存在本机，按需一步步补充即可，不需要一次填全。</p></div>${badge('空白档案', 'sage')}</div><ol class="onboarding-steps"><li class="${profileDone ? 'done' : ''}"><span class="step-mark">${profileDone ? icon('check') : '1'}</span><div><strong>核对基本信息与过敏原</strong><small>${profileDone ? '已填写部分基础信息，可随时在设置里调整。' : '填好称呼、过敏原和饮食偏好，后续餐单和就医摘要会直接复用。'}</small></div><a class="button secondary small" href="#settings">${profileDone ? '查看设置' : '去填写'}</a></li><li><span class="step-mark">2</span><div><strong>上传一份报告，或先手动记一条</strong><small>有纸质单据/PDF 就点上传资料，想直接写看病或用药就点手动记录。</small></div><div class="onboarding-actions">${button('上传资料', 'upload', '', 'secondary small', 'upload')}${button('手动记录', 'add', '', 'primary small', 'plus')}</div></li><li class="${dailyDone ? 'done' : ''}"><span class="step-mark">${dailyDone ? icon('check') : '3'}</span><div><strong>去日常手记记一餐，或导入 Apple 健康</strong><small>${dailyDone ? '已导入设备记录，可按天对照查看饮食和活动。' : '直接记下今天吃了什么，也可以从 iPhone 导出 ZIP 对照步数与睡眠。'}</small></div><a class="button secondary small" href="#wearables">打开日常手记</a></li></ol></section>` : `<section class="overview-banner"><div class="banner-copy"><h2>就诊记录和检查报告，<br>在这里一起管理。</h2><p>按日期和科室查找资料，复诊时可以生成摘要。</p><a href="#timeline" class="text-link">查看诊疗记录 ${icon('arrow')}</a></div><div class="journal-art" aria-hidden="true"><div class="art-sheet back"></div><div class="art-sheet front"><div class="art-sheet-title"><span class="art-cross">＋</span><span>个人健康档案<small>记录与原件分别保存</small></span></div><div class="art-timeline"><i></i><span>就诊记录</span><i></i><span>检查报告</span><i></i><span>随访事项</span></div><div class="art-stamp">${icon('lock')} 本机保存</div></div><span class="art-leaf leaf-one"></span><span class="art-leaf leaf-two"></span></div></section>`;
+  return `${header(state.data.profile.name ? `你好，${escape(state.data.profile.name)}` : '我的健康档案', `${date} · 就诊、检查与随访记录。`, button('上传资料', 'upload', '', 'secondary', 'upload') + button('手动记录', 'add', '', 'primary', 'plus'))}
+    ${hero}
+    <section class="stat-strip" aria-label="档案概况">${[[records('visit').length, '次就诊记录', 'timeline'], [records('observation').length, '条检验指标', 'trends'], [state.data.documents.length, '份报告原件', 'documents'], [waiting.length, '条等待核对', 'timeline']].map(([count, title, route]) => `<a href="#${route}"><strong>${count}<small>${title}</small></strong>${icon(route === 'documents' ? 'folder' : route === 'trends' ? 'chart' : 'file')}</a>`).join('')}</section>
     <div class="dashboard-grid"><section class="panel chart-panel"><div class="panel-heading"><div><h2>最近检验指标</h2><p>${latest ? escape(latest.title) : '录入检验指标后会显示变化趋势'}</p></div><a href="#trends" class="text-link">全部指标 ${icon('arrow')}</a></div>${latest ? `<div class="chart-metric"><strong>${valueText(latest)}</strong>${badge(...flag(latest))}<span>最近记录 ${fmtDate(latest.date)}</span></div>` : ''}${chart(group)}<div class="panel-footnote">${icon('file')} 只连接同单位、同机构/方法的已核对精确值；不作为诊断依据。</div></section><section class="panel reminder-panel"><div class="panel-heading"><h2>随访与待办</h2>${badge(String(reminders.length), 'sage')}</div>${reminders.length ? `<div class="reminder-list">${reminders.slice(0, 4).map(record => `<div class="reminder-item"><button class="round-check" data-action="complete" data-id="${record.id}" aria-label="完成：${escape(record.title)}">${icon('check')}</button><div><button class="plain-title" data-action="detail" data-id="${record.id}">${escape(record.title)}</button><span class="${record.date < state.data.today ? 'warning-text' : ''}">${fmtDate(record.date)}${record.date < state.data.today ? ' · 已到期' : ''}</span></div></div>`).join('')}</div>` : '<p class="soft-empty">还没有待办，需要复查或拿药时可以添加随访提醒。</p>'}${button('添加随访', 'add', 'data-kind="reminder"', 'quiet wide', 'plus')}<div class="reminder-note">提醒仅在打开本应用时显示，不会后台推送。</div></section></div>
-    <div class="dashboard-grid bottom-grid"><section class="panel"><div class="panel-heading"><h2>最近记录</h2><a href="#timeline" class="text-link">查看全部 ${icon('arrow')}</a></div>${recent.length ? recent.map(compactRecord).join('') : empty('还没有记录', '添加一次就诊或一条症状记录，之后可以按日期查找。', button('新增记录', 'add', '', 'primary', 'plus'))}</section><section class="panel daily-card"><div class="panel-heading"><h2>饮食与活动</h2>${icon('bowl')}</div><div class="daily-illustration">${foodArt('green')}</div><p>记录吃了什么，查看同一天的步数、睡眠和心率。</p><a class="button secondary wide" href="#wearables">打开日常手记 ${icon('arrow')}</a><small>设备数据需要先从 Apple 健康导入</small></section></div>`;
+    <div class="dashboard-grid bottom-grid"><section class="panel"><div class="panel-heading"><h2>最近记录</h2><a href="#timeline" class="text-link">查看全部 ${icon('arrow')}</a></div>${recent.length ? recent.map(compactRecord).join('') : empty('还没有记录', '添加一次就诊或一条症状记录，之后可以按日期查找。', button('手动记录', 'add', '', 'primary', 'plus'))}</section><section class="panel daily-card"><div class="panel-heading"><h2>饮食与活动</h2>${icon('bowl')}</div><div class="daily-illustration">${foodArt('green')}</div><p>记录吃了什么，查看同一天的步数、睡眠和心率。</p><a class="button secondary wide" href="#wearables">打开日常手记 ${icon('arrow')}</a><small>设备数据需要先从 Apple 健康导入</small></section></div>`;
 }
 function compactRecord(record) { return `<button class="compact-record" data-action="detail" data-id="${record.id}"><span class="record-symbol ${record.kind}">${icon(record.kind === 'symptom' ? 'heart' : 'file')}</span><span class="compact-copy"><strong>${escape(record.title)}</strong><small>${escape(record.department || names[record.kind])}${record.topic ? ' · ' + escape(record.topic) : ''}</small></span><span class="compact-date">${fmtDate(record.date, true)}${pending(record)}</span></button>`; }
 function filterRecords() { const query = state.query.toLocaleLowerCase(); return records().filter(record => (!state.kind || record.kind === state.kind) && (!state.department || record.department === state.department) && (!state.topic || record.topic === state.topic) && (!query || [record.title, record.notes, record.department, record.topic, record.source_label, JSON.stringify(record.data)].join(' ').toLocaleLowerCase().includes(query))); }
 function options(values, current, first) { return `<option value="">${first}</option>` + values.map(value => `<option value="${escape(value)}" ${current === value ? 'selected' : ''}>${escape(value)}</option>`).join(''); }
 function timelineView() {
+  const total = records().length;
   const departments = [...new Set(records().map(record => record.department).filter(Boolean))].sort();
   const topics = [...new Set(records().map(record => record.topic).filter(Boolean))].sort();
-  return `${header('诊疗时间线', '按日期查看记录，也可以按类型、科室和主题筛选。', button('新增记录', 'add', '', 'primary', 'plus'))}<div class="filter-bar"><label class="search-field">${icon('search')}<input id="record-search" type="search" placeholder="搜索记录、医院、主题或备注" aria-label="搜索记录" value="${escape(state.query)}"></label><select id="kind-filter" aria-label="记录类型"><option value="">全部类型</option>${Object.entries(names).map(([value, label]) => `<option value="${value}" ${value === state.kind ? 'selected' : ''}>${label}</option>`).join('')}</select><select id="department-filter" aria-label="科室筛选">${options(departments, state.department, '全部科室')}</select><select id="topic-filter" aria-label="健康主题筛选">${options(topics, state.topic, '全部健康主题')}</select></div><div id="timeline-results">${timelineResults()}</div>`;
+  const filterBar = total ? `<div class="filter-bar"><label class="search-field">${icon('search')}<input id="record-search" type="search" placeholder="搜索记录、医院、主题或备注" aria-label="搜索记录" value="${escape(state.query)}"></label><select id="kind-filter" aria-label="记录类型"><option value="">全部类型</option>${Object.entries(names).map(([value, label]) => `<option value="${value}" ${value === state.kind ? 'selected' : ''}>${label}</option>`).join('')}</select><select id="department-filter" aria-label="科室筛选">${options(departments, state.department, '全部科室')}</select><select id="topic-filter" aria-label="健康主题筛选">${options(topics, state.topic, '全部健康主题')}</select></div>` : '';
+  return `${header('诊疗记录', '按日期集中查看就诊、检验指标、用药和症状，不用在多个页面来回找。', button('上传资料', 'upload', '', 'secondary', 'upload') + button('手动记录', 'add', '', 'primary', 'plus'))}${filterBar}<div id="timeline-results">${timelineResults()}</div>`;
 }
 function timelineResults() {
   const filtered = filterRecords();
-  if (!filtered.length) return `<section class="panel">${empty('这里暂时没有记录', '试试其他筛选条件，或添加一条新的就诊、指标或症状。', button('新增记录', 'add', '', 'primary', 'plus'))}</section>`;
+  if (!records().length) {
+    return `<section class="panel starter-panel"><div class="starter-head"><h2>选一件你现在想做的事</h2><p>有报告就先上传，没有报告也可以直接记。不需要先选好科室或配置模型。</p></div><div class="starter-grid">${button(icon('upload') + '<span><strong>上传体检 / 检查报告</strong><small>先存好照片或 PDF，之后可对照原件录入</small></span>', 'upload', '', 'starter-tile')}${button(icon('file') + '<span><strong>记一次看病</strong><small>记录医院、科室、主诉和医生原话</small></span>', 'add', 'data-kind="visit"', 'starter-tile')}${button(icon('chart') + '<span><strong>录一条检验指标</strong><small>填写数值和参考范围，核对后查看可比较的趋势</small></span>', 'add', 'data-kind="observation"', 'starter-tile')}${button(icon('pill') + '<span><strong>记正在吃的药</strong><small>按原处方记下药名、剂量和频次，复诊随时核对</small></span>', 'add', 'data-kind="medication"', 'starter-tile')}</div></section>`;
+  }
+  if (!filtered.length) return `<section class="panel">${empty('这里暂时没有记录', '试试其他筛选条件，或添加一条新的就诊、指标或症状。', button('手动记录', 'add', '', 'primary', 'plus'))}</section>`;
   let lastMonth = '';
   return `<div class="results-meta">${filtered.length} 条记录 <span>“已核对”表示你核对了录入内容，不代表医学验证。</span></div><div class="timeline">${filtered.map(record => { const month = record.date.slice(0, 7); const heading = month !== lastMonth ? `<h2 class="month-heading">${month.replace('-', ' 年 ')} 月</h2>` : ''; lastMonth = month; return `${heading}<article class="timeline-entry"><div class="timeline-date"><strong>${record.date.slice(8)}</strong><span>${record.date.slice(5, 7)} 月</span></div><div class="timeline-card"><div class="record-topline">${badge(names[record.kind])}${record.department ? `<span>${escape(record.department)}</span>` : ''}${pending(record)}</div><button class="plain-title record-title" data-action="detail" data-id="${record.id}">${escape(record.title)}</button><p>${recordSnippet(record)}</p><div class="record-bottom"><span class="source-line">${sourceLine(record)}</span>${record.topic ? badge(record.topic, 'blue') : ''}${button('查看', 'detail', `data-id="${record.id}"`, 'quiet small', 'arrow')}</div></div></article>`; }).join('')}</div>`;
 }
@@ -235,21 +308,31 @@ function recordSnippet(record) {
   return escape(data.hospital || data.reason || '未录入医院与主诉');
 }
 function documentsView() {
-  return `${header('原始资料', '保存报告、处方和照片；录入记录时可关联对应原件。', button('导入资料', 'upload', '', 'primary', 'upload'))}
-    <div class="upload-zone" id="upload-zone"><span class="upload-symbol">${icon('upload')}</span><div><h2>将报告拖到这里，或选择文件</h2><p>PDF、PNG、JPG、UTF-8 TXT，单份不超过 20 MB。重复内容自动识别。</p><small>本地不做 OCR；可在下方另行授权 AI 整理图片或报告。检验值仍需人工核对。</small></div>${button('选择文件', 'upload')}</div>
-    <section class="panel documents-panel"><div class="panel-heading"><h2>我的资料库</h2><span class="muted">${state.data.documents.length} 份原件</span></div>${state.data.documents.length ? `<div class="table-scroll"><table><thead><tr><th>文件</th><th>大小</th><th>来源关联</th><th>完整性标识</th><th>操作</th></tr></thead><tbody>${state.data.documents.map(doc => `<tr><td><span class="document-name">${icon('file')}<span><strong>${escape(doc.filename)}</strong><small>${doc.mime === 'text/plain' ? '文字资料' : doc.mime === 'application/pdf' ? 'PDF 原件' : '图像原件'} · ${localDate(doc.created_at)}</small></span></span></td><td>${doc.size < 1024 * 1024 ? (doc.size / 1024).toFixed(1) + ' KB' : (doc.size / (1024 * 1024)).toFixed(1) + ' MB'}</td><td>${doc.links} 条记录</td><td><code>${escape(doc.sha256.slice(0, 10))}…</code></td><td><div class="table-actions">${doc.mime === 'text/plain' ? button('查看', 'preview-document', `data-id="${doc.id}"`, 'quiet small') : ''}${button('下载', 'download-document', `data-id="${doc.id}"`, 'quiet small')}${button('摘录', 'extract-document', `data-id="${doc.id}"`, 'quiet small')}${button('移除', 'delete-document', `data-id="${doc.id}"`, 'quiet small danger-text')}</div></td></tr>`).join('')}</tbody></table></div>` : empty('还没有原件', '导入一份报告，或先手工记录。原件不会被 AI 或后续编辑覆盖。')}</section>
-    ${alertBox('文件保存在本机，但应用没有提供全库加密。请启用操作系统磁盘加密，并妥善保护导出的备份。')}`;
+  const docs = state.data.documents;
+  const listHtml = docs.length ? `<section class="panel documents-panel"><div class="panel-heading"><div><h2>已保存的原件</h2><p>每份原件可直接看图对照录入，或按需发给 AI 整理成草稿；原件本身不会被改写。</p></div><span class="muted">${docs.length} 份原件</span></div><div class="doc-card-list">${docs.map(doc => {
+    const canPreview = doc.mime === 'text/plain' || doc.mime.startsWith('image/');
+    const sizeText = doc.size < 1024 * 1024 ? (doc.size / 1024).toFixed(1) + ' KB' : (doc.size / (1024 * 1024)).toFixed(1) + ' MB';
+    const typeText = doc.mime === 'text/plain' ? '文字资料' : doc.mime === 'application/pdf' ? 'PDF 原件' : '图像原件';
+    const tags = (doc.routing?.links || []).map(link => badge(link.name, 'blue')).join('');
+    const routingStatus = tags ? badge(doc.routing?.status === 'confirmed' ? '已确认科室' : '分科待确认', doc.routing?.status === 'confirmed' ? 'sage' : 'amber') : badge('未分科，可稍后整理');
+    return `<article class="doc-card"><div class="doc-card-main"><span class="doc-card-icon">${icon(doc.mime.startsWith('image/') ? 'camera' : 'file')}</span><div class="doc-card-info"><strong>${escape(doc.filename)}</strong><small>${typeText} · ${sizeText} · ${localDate(doc.created_at)} · ${doc.links} 处引用</small><div class="routing-tags">${tags}${routingStatus}</div></div></div><div class="doc-card-actions">${canPreview ? button('查看', 'preview-document', `data-id="${doc.id}"`, 'secondary small') : button('下载查看', 'download-document', `data-id="${doc.id}"`, 'secondary small')}${button('对照录入', 'extract-document', `data-id="${doc.id}"`, 'primary small')}${button('AI 整理', 'analyze-document', `data-id="${doc.id}"`, 'secondary small', 'spark')}<details class="doc-more"><summary aria-label="${escape(doc.filename)}的更多操作">更多</summary><div class="doc-more-menu">${button('核对科室', 'route-document', `data-id="${doc.id}"`, 'quiet small')}${button('下载原件', 'download-document', `data-id="${doc.id}"`, 'quiet small')}${button('移除原件', 'delete-document', `data-id="${doc.id}"`, 'quiet small danger-text')}<small class="doc-integrity">校验标识<br><code>${escape(doc.sha256.slice(0, 16))}…</code></small></div></details></div></article>`;
+  }).join('')}</div></section>` : '';
+  return `${header('报告原件', '把体检报告、化验单或处方先存进来；之后可以边看原图边录入，或让 AI 帮忙整理。', button('上传资料', 'upload', '', 'primary', 'upload'))}
+    <div class="upload-zone" id="upload-zone"><span class="upload-symbol">${icon('upload')}</span><div><h2>将报告拖到这里，或选择文件</h2><p>支持 PDF、PNG、JPG、UTF-8 TXT（单份最多 20 MB），重复文件自动去重。</p><small>只保存在这台电脑，不会自动发给模型；上传后可点“对照录入”或“AI 整理”。</small></div>${button('选择文件', 'upload')}</div>
+    ${listHtml}
+    ${quietNote('文件保存在本机，但应用没有提供全库加密。请启用操作系统磁盘加密，并妥善保护导出的备份。')}`;
 }
 function trendsView() {
   const groups = observationGroups();
   if (!Number.isInteger(state.series) || state.series < 0 || state.series >= groups.length) state.series = 0;
   const group = groups[state.series];
-  return `${header('指标趋势', '关注长期变化，而不是用一次数字给健康下结论。', button('录入指标', 'add', 'data-kind="observation"', 'primary', 'plus'))}${groups.length ? `<div class="metric-select-row"><label for="series-select">查看指标</label><select id="series-select">${groups.map((items, index) => `<option value="${index}" ${index === state.series ? 'selected' : ''}>${escape(items[0].title)} · ${escape(items[0].data.unit)} · ${escape(items[0].data.lab || '机构/方法未填')}</option>`).join('')}</select></div><section class="panel"><div class="panel-heading"><div><h2>${escape(group[0].title)}</h2><p>${escape(group[0].data.lab || '未记录检测机构/方法，请核对可比性')}</p></div>${badge('不自动换算单位', 'blue')}</div><div class="chart-metric"><strong>${valueText(group[0])}</strong>${badge(...flag(group[0]))}<span>最近一次 ${fmtDate(group[0].date)}</span></div>${chart(group, true)}</section><section class="panel"><div class="panel-heading"><h2>每一次，都有依据</h2><span>${group.length} 条记录</span></div><div class="table-scroll"><table><thead><tr><th>日期</th><th>数值</th><th>原报告参考范围</th><th>核对状态</th><th>原件与详情</th></tr></thead><tbody>${group.map(record => `<tr><td>${fmtDate(record.date)}</td><td class="value-cell">${valueText(record)}</td><td>${record.data.reference_low ?? '未录'} ～ ${record.data.reference_high ?? '未录'}</td><td>${pending(record)}</td><td>${button('查看依据', 'detail', `data-id="${record.id}"`, 'quiet small', 'file')}</td></tr>`).join('')}</tbody></table></div></section>` : `<section class="panel">${empty('为自己留下一条基线', '录入报告中的数值、单位、参考范围和检测机构。同一项目积累两次后，就可以查看趋势。', button('录入第一条指标', 'add', 'data-kind="observation"', 'primary', 'plus'))}</section>`}${alertBox('参考范围不是疾病诊断标准。只有已核对、同名、同单位、同机构/方法的精确值进入折线；方法未填写时仍需人工判断可比性。')}`;
+  return `${header('指标趋势', '对照历次同名检验指标的数值变化，单次波动不直接下结论。', button('录入指标', 'add', 'data-kind="observation"', 'primary', 'plus'))}${groups.length ? `<div class="metric-select-row"><label for="series-select">查看指标</label><select id="series-select">${groups.map((items, index) => `<option value="${index}" ${index === state.series ? 'selected' : ''}>${escape(items[0].title)} · ${escape(items[0].data.unit)} · ${escape(items[0].data.lab || '机构/方法未填')}</option>`).join('')}</select></div><section class="panel"><div class="panel-heading"><div><h2>${escape(group[0].title)}</h2><p>${escape(group[0].data.lab || '未记录检测机构/方法，请核对可比性')}</p></div>${badge('不自动换算单位', 'blue')}</div><div class="chart-metric"><strong>${valueText(group[0])}</strong>${badge(...flag(group[0]))}<span>最近一次 ${fmtDate(group[0].date)}</span></div>${chart(group, true)}</section><section class="panel"><div class="panel-heading"><h2>历次记录明细</h2><span>${group.length} 条记录</span></div><div class="table-scroll"><table><thead><tr><th>日期</th><th>数值</th><th>原报告参考范围</th><th>核对状态</th><th>原件与详情</th></tr></thead><tbody>${group.map(record => `<tr><td>${fmtDate(record.date)}</td><td class="value-cell">${valueText(record)}</td><td>${record.data.reference_low ?? '未录'} ～ ${record.data.reference_high ?? '未录'}</td><td>${pending(record)}</td><td>${button('查看依据', 'detail', `data-id="${record.id}"`, 'quiet small', 'file')}</td></tr>`).join('')}</tbody></table></div></section>` : `<section class="panel">${empty('还没有检验指标', '录入报告中的数值、单位、参考范围和检测机构。同一项目满两条后就能看趋势图。', button('录入第一条指标', 'add', 'data-kind="observation"', 'primary', 'plus'))}</section>`}${quietNote('参考范围不是疾病诊断标准。只有已核对、同名、同单位、同机构/方法的精确值进入折线；同组参考界限一致时才绘制参考带。')}`;
 }
 function careView() {
   const selected = records(state.care);
   const urgent = records('symptom').some(record => record.data.red_flags && record.data.status === 'ongoing');
-  return `${header('用药与症状', '分清正在发生的感受、记录中的医嘱，以及尚待确认的原因。', button('新增' + names[state.care], 'add', `data-kind="${state.care}"`, 'primary', 'plus'))}${urgent ? alertBox(state.data.safety, 'danger') : ''}<div class="tabs" role="tablist" aria-label="档案分类">${[['medication', '用药记录'], ['symptom', '症状日记'], ['condition', '健康问题']].map(([kind, label]) => `<button role="tab" aria-selected="${state.care === kind}" data-action="care-tab" data-kind="${kind}" class="${state.care === kind ? 'selected' : ''}">${label} <span>${records(kind).length}</span></button>`).join('')}</div>${state.care === 'medication' ? alertBox('这里只记录已有处方和实际用药，不提供开药或剂量建议。“当前有效”根据记录状态与起止日期计算，不保证实际服用。') : state.care === 'condition' ? alertBox('“待查 / 个人转述”不会自动升级为诊断。“报告记载已诊断”必须关联原件，点击保存不代表临床确诊。') : alertBox('症状程度由你主观记录，不是疾病严重性评分。严重或突然出现的不适请及时就医，不等待本应用判断。')}<div class="care-grid">${selected.length ? selected.map(record => `<article class="panel care-card"><div class="care-card-top"><span class="record-symbol ${record.kind}">${icon(record.kind === 'medication' ? 'pill' : 'heart')}</span>${pending(record)}</div><h2>${escape(record.title)}</h2><p class="care-description">${recordSnippet(record)}</p>${record.kind === 'symptom' ? `<div class="severity-display" aria-label="自述程度 ${record.data.severity} 分">${Array.from({ length: 10 }, (item, index) => `<i class="${index < record.data.severity ? 'filled' : ''}"></i>`).join('')}</div>` : ''}<div class="care-metadata"><span>${fmtDate(record.date)}</span><span>${escape(record.topic || record.department || '未设主题')}</span></div><p class="source-line">${sourceLine(record)}</p>${button('查看与编辑', 'detail', `data-id="${record.id}"`, 'secondary wide')}</article>`).join('') : `<section class="panel full-span">${empty('还没有' + names[state.care], state.care === 'medication' ? '如果有正在使用的处方药，请按原处方记录名称、剂量、频次和日期。不要填写猜测剂量。' : '用自己的话留下一笔。把事实记清楚，比急着得到结论更重要。', button('新增记录', 'add', `data-kind="${state.care}"`, 'primary', 'plus'))}</section>`}</div>`;
+  const noteText = state.care === 'medication' ? '这里只记录已有处方和实际用药，不提供开药或剂量建议。“当前有效”根据记录状态与起止日期计算，不保证实际服用。' : state.care === 'condition' ? '“待查 / 个人转述”不会自动升级为诊断。“报告记载已诊断”必须关联原件，点击保存不代表临床确诊。' : '症状程度由你主观记录，不是疾病严重性评分。严重或突然出现的不适请及时就医，不等待本应用判断。';
+  return `${header('用药与症状', '分别记录正在服用的药物、日常症状和待确认的健康问题。', button('记录' + names[state.care], 'add', `data-kind="${state.care}"`, 'primary', 'plus'))}${urgent ? alertBox(state.data.safety, 'danger') : ''}<div class="tabs" role="tablist" aria-label="档案分类">${[['medication', '用药记录'], ['symptom', '症状日记'], ['condition', '健康问题']].map(([kind, label]) => `<button role="tab" aria-selected="${state.care === kind}" data-action="care-tab" data-kind="${kind}" class="${state.care === kind ? 'selected' : ''}">${label} <span>${records(kind).length}</span></button>`).join('')}</div>${quietNote(noteText)}<div class="care-grid">${selected.length ? selected.map(record => `<article class="panel care-card"><div class="care-card-top"><span class="record-symbol ${record.kind}">${icon(record.kind === 'medication' ? 'pill' : 'heart')}</span>${pending(record)}</div><h2>${escape(record.title)}</h2><p class="care-description">${recordSnippet(record)}</p>${record.kind === 'symptom' ? `<div class="severity-display" aria-label="自述程度 ${record.data.severity} 分">${Array.from({ length: 10 }, (item, index) => `<i class="${index < record.data.severity ? 'filled' : ''}"></i>`).join('')}</div>` : ''}<div class="care-metadata"><span>${fmtDate(record.date)}</span><span>${escape(record.topic || record.department || '未设主题')}</span></div><p class="source-line">${sourceLine(record)}</p>${button('查看与编辑', 'detail', `data-id="${record.id}"`, 'secondary wide')}</article>`).join('') : `<section class="panel full-span">${empty('还没有' + names[state.care], state.care === 'medication' ? '有正在使用的处方药时，请按原处方记下药名、剂量、频次和日期，不要凭印象估算剂量。' : '把时间、表现和诱因记下来，复诊时方便和医生说清楚。', button('手动记录', 'add', `data-kind="${state.care}"`, 'primary', 'plus'))}</section>`}</div>`;
 }
 function foodArt(color) { return `<svg viewBox="0 0 240 135" class="food-art ${color}" aria-hidden="true"><ellipse cx="120" cy="110" rx="76" ry="10" class="food-shadow"/><ellipse cx="120" cy="67" rx="83" ry="44" class="plate-edge"/><ellipse cx="120" cy="64" rx="73" ry="35" class="plate-inner"/><path d="M47 68q5 42 73 44t73-44" class="bowl-front"/><ellipse cx="98" cy="61" rx="29" ry="22" class="food-rice"/><path d="M131 44q15-21 24-7 21-5 17 12 20 9 3 22-3 16-19 9-17 7-21-7-17-10-4-29" class="food-greens"/><circle cx="148" cy="69" r="13" class="food-accent"/><circle cx="162" cy="53" r="9" class="food-accent"/><path d="m87 52 6-3m9 9 7-3m-22 10 8 2m7-19 5 2" class="food-grain"/></svg>`; }
 function planStale(plan) { const profile = state.data.profile; const constraints = plan.constraints; return state.data.nutrition_restrictions.length > 0 || constraints.diet !== profile.diet || JSON.stringify([...constraints.allergies].sort()) !== JSON.stringify([...profile.allergies].sort()); }
@@ -257,7 +340,7 @@ function mealsView() {
   const plan = state.data.plans.find(item => item.date === state.mealDate);
   const stale = plan && planStale(plan);
   return `${header('餐单参考', '根据已填过敏原和饮食偏好，提供家常三餐搭配。', `<input type="date" id="meal-date" min="1900-01-01" max="2100-12-31" aria-label="餐单日期" value="${escape(state.mealDate)}">` + button(plan ? '重新生成' : '生成三餐', 'generate-plan', '', 'primary', 'refresh'))}
-    ${alertBox(state.data.nutrition_notice)}<div class="diet-summary"><span>${icon('bowl')} ${state.data.profile.diet === 'unspecified' ? '饮食偏好未填写' : state.data.profile.diet === 'vegetarian' ? '蛋奶素偏好' : '均衡搭配偏好'}</span><span>已录过敏原：${escape(state.data.profile.allergies.join('、') || '未记录，请先核对')}</span><a href="#settings" class="text-link">修改饮食设置 ${icon('arrow')}</a></div>
+    ${quietNote(state.data.nutrition_notice)}<div class="diet-summary"><span>${icon('bowl')} ${state.data.profile.diet === 'unspecified' ? '饮食偏好未填写' : state.data.profile.diet === 'vegetarian' ? '蛋奶素偏好' : '均衡搭配偏好'}</span><span>已录过敏原：${escape(state.data.profile.allergies.join('、') || '未记录，请先核对')}</span><a href="#settings" class="text-link">修改饮食设置 ${icon('arrow')}</a></div>
     ${stale ? alertBox('饮食限制已变化，这份旧餐单不再作为推荐。历史用餐记录仍保留，请重新核对食材。', 'warning') : ''}
     ${plan ? `<div class="meal-grid">${[['breakfast', '早餐'], ['lunch', '午餐'], ['dinner', '晚餐']].map(([meal, label]) => {
       const entry = plan.meals[meal], recipe = state.data.recipes.find(item => item.id === entry.recipe_id);
@@ -441,22 +524,22 @@ function specialtyFolders() {
   const query = state.specialtyQuery.toLowerCase();
   const list = departmentCatalog().filter(item => (!state.specialtyGroup || item.group === state.specialtyGroup) && (!query || [item.name, item.description, ...(item.keywords || [])].join(' ').toLowerCase().includes(query))).filter(item => !state.specialtiesWithData || specialtyData(item.name).items.length || specialtyData(item.name).docs.length);
   const groups = [...new Set(list.map(item => item.group))];
-  return groups.length ? groups.map(group => `<section class="specialty-section"><h2>${escape(group)}</h2><div class="specialty-grid">${list.filter(item => item.group === group).map(item => { const data = specialtyData(item.name); return `<button class="specialty-folder ${data.docs.length || data.items.length ? 'has-data' : ''}" data-action="open-specialty" data-name="${escape(item.name)}"><span class="folder-tab"></span><span class="specialty-name">${escape(item.name)}${icon('arrow')}</span><span class="specialty-description">${escape(item.description)}</span><span class="folder-count">${data.items.length} 条记录 · ${data.docs.length} 份资料${data.docs.some(doc => doc.routing.status === 'pending') ? ' · 待确认' : ''}</span></button>`; }).join('')}</div></section>`).join('') : empty('没有匹配的科室', '试试科室名称、身体部位，或关闭“仅看有资料”。');
+  return groups.length ? groups.map(group => `<section class="specialty-section"><h2>${escape(group)}</h2><div class="specialty-grid">${list.filter(item => item.group === group).map(item => { const data = specialtyData(item.name); return `<button class="specialty-folder ${data.docs.length || data.items.length ? 'has-data' : ''}" data-action="open-specialty" data-name="${escape(item.name)}"><span class="folder-tab"></span><span class="specialty-name">${escape(item.name)}${icon('arrow')}</span><span class="specialty-description">${escape(item.description)}</span><span class="folder-count">${data.items.length} 条记录 · ${data.docs.length} 份资料${data.docs.some(doc => doc.routing?.status === 'pending') ? ' · 待确认' : ''}</span></button>`; }).join('')}</div></section>`).join('') : empty('没有匹配的科室', '试试科室名称、身体部位，或关闭“仅看有资料”。');
 }
 function departmentsView() {
   const unresolved = state.data.documents.filter(doc => !doc.routing?.links.length || doc.routing.status !== 'confirmed');
   if (state.specialty) {
     const data = specialtyData(state.specialty);
-    return `${header(escape(state.specialty), '同一原件可关联多个科室；展示跨科资料，不复制或更改原始事实。', button('全部科室', 'close-specialty', '', 'secondary', 'folder'))}<div class="specialty-detail"><section class="panel"><div class="panel-heading"><h2>科室记录</h2>${button('新增记录', 'specialty-add', '', 'primary', 'plus')}</div>${data.items.length ? data.items.map(item => `<div class="specialty-record">${badge(names[item.kind], 'blue')}<button data-action="detail" data-id="${item.id}">${escape(item.title)}</button><small>${fmtDate(item.date)} · ${escape(item.department || '由原件关联')}</small></div>`).join('') : empty('尚无这科的结构化记录', '导入原件后，核对 AI 摘录或手动记录。空档案不代表检查正常。')}</section><section class="panel"><h2>关联原件</h2>${data.docs.map(doc => routingCard(doc)).join('') || '<p class="muted">上传报告后可自动得到关键词分类建议，也可手动关联。</p>'}</section></div>`;
+    return `${header(escape(state.specialty), '同一原件可关联多个科室；展示跨科资料，不复制或更改原始事实。', button('全部科室', 'close-specialty', '', 'secondary', 'folder'))}<div class="specialty-detail"><section class="panel"><div class="panel-heading"><h2>科室记录</h2>${button('手动记录', 'specialty-add', '', 'primary', 'plus')}</div>${data.items.length ? data.items.map(item => `<div class="specialty-record">${badge(names[item.kind], 'blue')}<button data-action="detail" data-id="${item.id}">${escape(item.title)}</button><small>${fmtDate(item.date)} · ${escape(item.department || '由原件关联')}</small></div>`).join('') : empty('尚无这科的结构化记录', '上传原件后，核对 AI 摘录或手动记录。空档案不代表检查正常。')}</section><section class="panel"><h2>关联原件</h2>${data.docs.map(doc => routingCard(doc)).join('') || '<p class="muted">上传报告后可自动得到关键词分类建议，也可手动关联。</p>'}</section></div>`;
   }
-  return `${header('科室档案', '按科室查找记录；同一份报告可以关联多个科室。', button('导入资料', 'upload', '', 'primary', 'upload'))}
+  return `${header('科室档案', '按科室查找记录；同一份报告可以关联多个科室。', button('上传资料', 'upload', '', 'primary', 'upload'))}
     <div class="specialty-overview"><div><h2>科室目录</h2><p>内置 ${(state.data.departments || []).length} 个常见专科和检查科室。医院科名不同时，也可在记录中填写自定义名称。</p></div><button class="inbox-count" data-action="open-inbox"><strong>${unresolved.length}</strong><span>份资料待分类 / 核对 ${icon('arrow')}</span></button></div>
     <div class="specialty-tools"><label class="search-field">${icon('search')}<input id="specialty-search" type="search" aria-label="搜索科室或身体部位" placeholder="搜索科室、身体部位或检查名称" value="${escape(state.specialtyQuery)}"></label><label class="check-label"><input id="specialty-has-data" type="checkbox" ${state.specialtiesWithData ? 'checked' : ''}>仅看有资料</label></div>
     <div class="specialty-groups">${['', ...new Set(departmentCatalog().map(item => item.group))].map(group => `<button class="${state.specialtyGroup === group ? 'selected' : ''}" data-action="specialty-group" data-group="${escape(group)}">${escape(group || '全部科室')}</button>`).join('')}</div><div id="specialty-results">${specialtyFolders()}</div>
     <p class="page-note">科室目录用于整理资料，不是分诊建议。分类结果不代表患有该科疾病。</p>`;
 }
 function routingCard(doc) { return `<div class="routing-card"><div><strong>${escape(doc.filename)}</strong><div class="routing-tags">${(doc.routing?.links || []).map(link => badge(link.name, 'blue')).join('') || badge('待分类')}${badge(doc.routing?.status === 'confirmed' ? '已确认关联' : '分类建议待确认', doc.routing?.status === 'confirmed' ? 'sage' : 'amber')}</div></div><div class="routing-actions">${button('核对科室', 'route-document', `data-id="${doc.id}"`, 'secondary small')}${button('AI 整理', 'analyze-document', `data-id="${doc.id}"`, 'quiet small', 'spark')}</div></div>`; }
-function documentWorkspaceView() { return documentsView() + `<section class="panel"><div class="panel-heading"><div><h2>报告分科与整理</h2><p>上传只保存在本机；文字/文件名先做关键词分类。需要视觉理解时，另行确认 AI 外发。</p></div><a href="#departments" class="text-link">全部科室 ${icon('arrow')}</a></div>${state.data.documents.map(routingCard).join('') || '<p class="muted">上传后，各份原件的分类建议会出现在这里。</p>'}</section>`; }
+function documentWorkspaceView() { return documentsView(); }
 function mealWorkspaceView() { return mealsView() + `<section class="panel"><div class="panel-heading"><h2>AI 核对过的实际饮食</h2>${button('去 AI 分析一餐', 'start-breakfast', '', 'secondary small', 'spark')}</div>${(state.data.analyses || []).filter(item => item.task === 'breakfast' && item.intake.note).map(item => `<div class="specialty-record"><span>${fmtDate(item.intake.date)}</span><button data-action="open-food-entry" data-id="${item.id}">${escape(item.intake.note)}</button></div>`).join('') || '<p class="muted">平时直接记一餐请用上方“每日手记”；在 AI 助理中核对保存的记录也会显示在这里。</p>'}</section>`; }
 function routeModal(doc, proposed = null) {
   const links = proposed || doc.routing?.links || [];
@@ -478,29 +561,35 @@ async function runCloud(approval, engine = 'api', task = state.aiTask) {
   finally { state.aiBusy = false; state.aiApproval = ''; if (engine === 'codex') await refresh(false).catch(() => {}); if (state.route === 'assistant' || state.route === 'models') render(); }
 }
 const views = {
-  home: () => sectionTabs(archiveTabs, 'home', '诊疗与资料视图') + homeView(),
-  wearables: () => sectionTabs(dailyTabs, 'wearables', '日常记录视图') + (typeof WearableUI === 'undefined' ? empty('请刷新页面', '日常手记模块尚未加载') : WearableUI.view()),
-  meals: () => sectionTabs(dailyTabs, 'meals', '日常记录视图') + mealWorkspaceView(),
+  home: () => sectionTabs(archiveTabs, 'home', '诊疗与资料视图', true) + homeView(),
+  wearables: () => dailySectionTabs(typeof WearableUI !== 'undefined' && WearableUI.requestedTab?.() === 'review' ? 'wearables?tab=review' : 'wearables') + (typeof WearableUI === 'undefined' ? empty('请刷新页面', '日常手记模块尚未加载') : WearableUI.view()),
+  meals: () => dailySectionTabs('meals') + mealWorkspaceView(),
   timeline: () => sectionTabs(archiveTabs, 'timeline', '诊疗与资料视图') + timelineView(),
   departments: () => sectionTabs(archiveTabs, 'departments', '诊疗与资料视图') + departmentsView(),
   documents: () => sectionTabs(archiveTabs, 'documents', '诊疗与资料视图') + documentWorkspaceView(),
   trends: () => sectionTabs(archiveTabs, 'trends', '诊疗与资料视图') + trendsView(),
   care: () => sectionTabs(archiveTabs, 'care', '诊疗与资料视图') + careView(),
   assistant: assistantView,
-  summary: () => sectionTabs(archiveTabs, 'summary', '诊疗与资料视图') + summaryView(),
+  summary: () => sectionTabs(archiveTabs, 'summary', '诊疗与资料视图', true) + summaryView(),
   settings: () => sectionTabs(settingsTabs, 'settings', '设置与模型视图') + settingsView(),
   models: () => sectionTabs(settingsTabs, 'models', '设置与模型视图') + modelsView(),
 };
 
+function revokePreviewURLs() {
+  for (const url of state.previewURLs) {
+    if (typeof URL !== 'undefined' && URL.revokeObjectURL) URL.revokeObjectURL(url);
+  }
+  state.previewURLs = [];
+}
 function closeModal() {
   if (state.importBusy) { toast('正在导入原件，请稍候'); return false; }
   if (modal.querySelector('form[data-saving="true"]')) { toast('正在保存，请稍后关闭'); return false; }
   const form = modal.querySelector('form[data-dirty="true"]');
   if (form) { confirmDiscard([form], closeModal); return false; }
-  modal.close(); state.confirmation = null; state.failedImports = [];
+  modal.close(); state.confirmation = null; state.failedImports = []; state.previewSeq++; revokePreviewURLs();
   return true;
 }
-function openModal(title, content, className = '') { if (state.importBusy || modal.open && (modal.querySelector('form[data-saving="true"]') || modal.querySelector('form[data-dirty="true"]'))) { toast('请先保存或关闭当前对话框'); return false; } if (modal.open) { modal.close(); state.confirmation = null; } modal.className = className; modal.innerHTML = `<div class="modal-heading"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭对话框">${icon('close')}</button></div>${content}`; modal.showModal(); return true; }
+function openModal(title, content, className = '') { if (state.importBusy || modal.open && (modal.querySelector('form[data-saving="true"]') || modal.querySelector('form[data-dirty="true"]'))) { toast('请先保存或关闭当前对话框'); return false; } state.previewSeq++; revokePreviewURLs(); if (modal.open) { modal.close(); state.confirmation = null; } modal.className = className; modal.innerHTML = `<div class="modal-heading"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭对话框">${icon('close')}</button></div>${content}`; modal.showModal(); return true; }
 function confirmation(title, message, callback, label = '确认') { if (openModal(title, `<div class="modal-body"><p class="preserve-lines">${escape(message)}</p></div><div class="modal-footer">${button('取消', 'close-modal')}${button(escape(label), 'confirm', '', 'primary')}</div>`, 'confirm-modal')) state.confirmation = callback; }
 function recordFields(kind, data = {}) {
   if (kind === 'visit') return inputField('医院 / 机构', 'hospital', data.hospital, 'text', 'maxlength="120"') + inputField('医生', 'doctor', data.doctor, 'text', 'maxlength="80"') + textArea('主诉 / 此次就诊原因', 'reason', data.reason) + textArea('报告或医嘱原文摘录（勿填 AI 推测）', 'conclusion', data.conclusion);
@@ -510,14 +599,57 @@ function recordFields(kind, data = {}) {
   if (kind === 'condition') return selectField('确认状态', 'status', data.status || 'suspected', [['suspected', '待查 / 个人转述（不是确诊）'], ['confirmed', '报告记载已诊断（须附原件）'], ['ruled_out', '记录为已排除'], ['resolved', '记录为已缓解']]);
   return selectField('提醒类型', 'category', data.category || 'followup', [['followup', '随访 / 复诊'], ['check', '检查安排'], ['other', '其他事项']]) + `<label class="check-label"><input type="checkbox" name="done" ${data.done ? 'checked' : ''}>已经完成</label>`;
 }
-function recordForm(kind = 'visit', existing = null, documentId = '') {
-  if (modal.open && (modal.querySelector('form[data-saving="true"]') || modal.querySelector('form[data-dirty="true"]'))) { toast('请先保存或关闭当前对话框'); return false; }
-  const record = existing || { kind, title: '', date: state.data.today, department: '', topic: '', source_label: '', verification: 'pending', document_id: documentId, data: {}, notes: '' };
-  openModal(existing ? '编辑' + names[record.kind] : '新增健康记录', `<form id="record-form" data-id="${existing?.id || ''}"><div class="modal-body"><div class="form-grid">${existing ? `<input type="hidden" name="kind" value="${record.kind}">` : selectField('记录类型', 'kind', record.kind, Object.entries(names), 'id="kind-switch"')}${inputField('记录日期 *', 'date', record.date, 'date', `required ${record.kind !== 'reminder' ? `max="${state.data.today}"` : ''}`)}${inputField(record.kind === 'observation' ? '指标原名 *' : record.kind === 'medication' ? '药物名称 *' : '标题 *', 'title', record.title, 'text', 'required maxlength="120"')}${inputField('科室', 'department', record.department, 'text', 'maxlength="80" placeholder="例如：全科、口腔科"')}${inputField('健康主题（跨科关联）', 'topic', record.topic, 'text', 'maxlength="100" placeholder="例如：年度体检、口腔护理"')}<div id="specific-fields" class="form-grid full-span">${recordFields(record.kind, record.data)}</div><div class="form-section-title full-span">来源与核对</div>${selectField('关联原始资料', 'document_id', record.document_id || '', [['', '未关联原件'], ...state.data.documents.map(doc => [doc.id, doc.filename])])}${inputField('来源说明', 'source_label', record.source_label, 'text', 'maxlength="240" placeholder="如个人自述、某次报告的第 2 页"')}${textArea('补充记录（不自动视为诊断）', 'notes', record.notes)}<label class="check-label full-span acknowledgment"><input type="checkbox" name="verified" ${record.verification === 'verified' ? 'checked' : ''}>我已将录入内容与原件或实际测量核对（仅录入核对，不是医学验证）</label></div><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消', 'close-modal')}<button type="submit" class="button primary">${icon('check')}保存记录</button></div></form>`, 'record-modal');
-  modal.querySelector('#record-form').dataset.version = existing?.version || '';
+async function loadReferencePreview(documentId) {
+  const pane = modal.querySelector('#record-ref-pane');
+  const split = modal.querySelector('.record-split');
+  if (!pane || !split) return;
+  const sequence = ++state.previewSeq;
+  revokePreviewURLs();
+  const doc = (state.data.documents || []).find(item => item.id === documentId);
+  if (!doc) {
+    pane.hidden = true;
+    pane.innerHTML = '';
+    split.classList.remove('has-doc');
+    modal.classList.remove('split-modal');
+    return;
+  }
+  pane.hidden = false;
+  split.classList.add('has-doc');
+  modal.classList.add('split-modal');
+  pane.innerHTML = `<div class="ref-pane-head"><strong>原件对照：${escape(doc.filename)}</strong></div><p class="muted">正在读取本机原件…</p>`;
+  if (doc.mime === 'application/pdf') {
+    pane.innerHTML = `<div class="ref-pane-head"><strong>原件对照：${escape(doc.filename)}</strong>${button('下载原件', 'download-document', `data-id="${doc.id}"`, 'secondary small')}</div><p class="muted">出于安全策略，PDF 不在网页内嵌执行。可下载后在系统阅读器对照录入，或把报告页存为 JPG/PNG 进行分屏对照。</p>`;
+    return;
+  }
+  try {
+    const blob = await request('/api/documents/' + doc.id, { binary: true });
+    if (sequence !== state.previewSeq || !pane.isConnected || !modal.open) return;
+    if (doc.mime.startsWith('image/')) {
+      const url = URL.createObjectURL(blob);
+      state.previewURLs.push(url);
+      pane.innerHTML = `<div class="ref-pane-head"><strong>原件对照：${escape(doc.filename)}</strong>${button('放大 / 适应', 'toggle-zoom', '', 'quiet small')}</div><div class="doc-image-stage"><img class="doc-image-preview" data-action="toggle-zoom" src="${url}" alt="${escape(doc.filename)}"></div><small class="muted">本机原件，点击图片可放大核对数值、单位和参考范围。</small>`;
+    } else {
+      const content = await blob.text();
+      if (sequence !== state.previewSeq || !pane.isConnected || !modal.open) return;
+      pane.innerHTML = `<div class="ref-pane-head"><strong>原件对照：${escape(doc.filename)}</strong></div><pre class="document-preview ref-text-preview">${escape(content.slice(0, 60000))}</pre>${content.length > 60000 ? '<small class="muted">预览已截断，完整内容请下载查看。</small>' : ''}`;
+    }
+  } catch (error) {
+    if (sequence === state.previewSeq && pane.isConnected && modal.open) pane.innerHTML = `<div class="ref-pane-head"><strong>原件对照</strong></div><p class="form-message">${escape(error.message)}</p>`;
+  }
+}
+function recordForm(kind = 'visit', existing = null, documentId = '', recordDate = state.data.today) {
+  if (state.importBusy || modal.open && (modal.querySelector('form[data-saving="true"]') || modal.querySelector('form[data-dirty="true"]'))) { toast('请先保存或关闭当前对话框'); return false; }
+  const record = existing || { kind, title: '', date: recordDate, department: '', topic: '', source_label: '', verification: 'pending', document_id: documentId, data: kind === 'medication' ? { start_date: recordDate } : {}, notes: '' };
+  const hasDoc = Boolean(record.document_id && (state.data.documents || []).some(doc => doc.id === record.document_id));
+  openModal(existing ? '编辑' + names[record.kind] : '手动记录', `<form id="record-form" data-id="${existing?.id || ''}"><div class="modal-body"><div class="record-split ${hasDoc ? 'has-doc' : ''}"><aside class="record-ref-pane" id="record-ref-pane" ${hasDoc ? '' : 'hidden'}></aside><div class="record-form-pane"><div class="form-grid">${existing ? `<input type="hidden" name="kind" value="${record.kind}">` : selectField('记录类型', 'kind', record.kind, Object.entries(names), 'id="kind-switch"')}${inputField('记录日期 *', 'date', record.date, 'date', `required ${record.kind !== 'reminder' ? `max="${state.data.today}"` : ''}`)}${inputField(record.kind === 'observation' ? '指标原名 *' : record.kind === 'medication' ? '药物名称 *' : '标题 *', 'title', record.title, 'text', 'required maxlength="120"')}${inputField('科室', 'department', record.department, 'text', 'maxlength="80" placeholder="例如：全科、口腔科"')}${inputField('健康主题（跨科关联）', 'topic', record.topic, 'text', 'maxlength="100" placeholder="例如：年度体检、口腔护理"')}<div id="specific-fields" class="form-grid full-span">${recordFields(record.kind, record.data)}</div><div class="form-section-title full-span">来源与核对</div><div class="field full-span"><span>关联报告原件（可选）</span><div class="record-doc-row"><select name="document_id"><option value="">未关联原件</option>${state.data.documents.map(doc => `<option value="${escape(doc.id)}" ${record.document_id === doc.id ? 'selected' : ''}>${escape(doc.filename)}</option>`).join('')}</select>${button('上传新原件', 'record-upload', '', 'secondary small', 'upload')}</div><input id="record-doc-upload" type="file" accept=".pdf,.png,.jpg,.jpeg,.txt" hidden><small id="record-doc-status" role="status">上传 JPG/PNG/TXT 后会在左侧直接展开对照预览；原件只存本机。</small></div>${inputField('来源说明', 'source_label', record.source_label, 'text', 'maxlength="240" placeholder="如个人自述、某次报告的第 2 页"')}${textArea('补充记录（不自动视为诊断）', 'notes', record.notes)}<label class="check-label full-span acknowledgment"><input type="checkbox" name="verified" ${record.verification === 'verified' ? 'checked' : ''}>我已将录入内容与原件或实际测量核对（仅录入核对，不是医学验证）</label></div><p class="form-message" role="alert"></p></div></div></div><div class="modal-footer">${button('取消', 'close-modal')}<button type="submit" class="button primary">${icon('check')}保存记录</button></div></form>`, hasDoc ? 'record-modal split-modal' : 'record-modal');
+  const formElement = modal.querySelector('#record-form');
+  if (formElement) formElement.dataset.version = existing?.version || '';
   const departmentInput = modal.querySelector('[name="department"]');
-  departmentInput.setAttribute('list', 'department-names');
-  departmentInput.insertAdjacentHTML('afterend', `<datalist id="department-names">${(state.data.departments || []).map(item => `<option value="${escape(item.name)}"></option>`).join('')}</datalist>`);
+  if (departmentInput) {
+    departmentInput.setAttribute('list', 'department-names');
+    departmentInput.insertAdjacentHTML('afterend', `<datalist id="department-names">${(state.data.departments || []).map(item => `<option value="${escape(item.name)}"></option>`).join('')}</datalist>`);
+  }
+  if (hasDoc) loadReferencePreview(record.document_id);
   return true;
 }
 function detail(id) {
@@ -525,7 +657,15 @@ function detail(id) {
   if (!record) { toast('这条记录已经不存在，请刷新', true); return; }
   const labels = { hospital: '医院', doctor: '医生', reason: '主诉', conclusion: '报告 / 医嘱摘录', value: '检验值', comparator: '比较符', unit: '单位', reference_low: '参考下限', reference_high: '参考上限', lab: '机构 / 方法', dose: '原处方剂量', frequency: '原处方频次', start_date: '开始日期', end_date: '结束日期', prescriber: '处方来源', severity: '自述程度 / 10', duration: '持续情况', triggers: '诱因 / 缓解因素' };
   const doc = state.data.documents.find(item => item.id === record.document_id);
-  openModal(escape(record.title), `<div class="modal-body"><div class="detail-tags">${badge(names[record.kind], 'blue')}${pending(record)}${record.topic ? badge(record.topic) : ''}</div><p class="detail-summary">${recordSnippet(record)}</p><dl class="detail-list"><div><dt>记录日期</dt><dd>${fmtDate(record.date)}</dd></div><div><dt>科室</dt><dd>${escape(record.department || '未填写')}</dd></div>${Object.entries(record.data).filter(([key, value]) => labels[key] && value !== '' && value !== null).map(([key, value]) => `<div><dt>${labels[key]}</dt><dd class="preserve-lines">${escape(value)}</dd></div>`).join('')}<div><dt>来源说明</dt><dd>${escape(record.source_label || '手工录入，未说明来源')}</dd></div>${record.notes ? `<div><dt>补充记录</dt><dd class="preserve-lines">${escape(record.notes)}</dd></div>` : ''}</dl>${doc ? `<div class="source-detail">${icon('file')}<div><strong>${escape(doc.filename)}</strong><small>每次下载均校验 SHA-256，原件不被编辑覆盖</small></div>${button('下载原件', 'download-document', `data-id="${doc.id}"`, 'secondary small')}</div>` : alertBox('这条记录未附原件，请保留其他来源并补齐资料。')}<p class="page-note">记录版本 ${record.version} · 最近保存 ${escape(new Date(record.updated_at).toLocaleString('zh-CN', { hour12: false }))}</p></div><div class="modal-footer split">${button('删除记录', 'delete-record', `data-id="${record.id}"`, 'quiet danger-text')}${button('编辑记录', 'edit-record', `data-id="${record.id}"`, 'primary')}</div>`);
+  const canPreview = doc && (doc.mime === 'text/plain' || doc.mime.startsWith('image/'));
+  openModal(escape(record.title), `<div class="modal-body"><div class="detail-tags">${badge(names[record.kind], 'blue')}${pending(record)}${record.topic ? badge(record.topic) : ''}</div><p class="detail-summary">${recordSnippet(record)}</p>${record.kind === 'observation' ? rangeBar(record) : ''}<dl class="detail-list"><div><dt>记录日期</dt><dd>${fmtDate(record.date)}</dd></div><div><dt>科室</dt><dd>${escape(record.department || '未填写')}</dd></div>${Object.entries(record.data).filter(([key, value]) => labels[key] && value !== '' && value !== null).map(([key, value]) => `<div><dt>${labels[key]}</dt><dd class="preserve-lines">${escape(value)}</dd></div>`).join('')}<div><dt>来源说明</dt><dd>${escape(record.source_label || '手工录入，未说明来源')}</dd></div>${record.notes ? `<div><dt>补充记录</dt><dd class="preserve-lines">${escape(record.notes)}</dd></div>` : ''}</dl>${doc ? `<div class="source-detail">${icon(doc.mime.startsWith('image/') ? 'camera' : 'file')}<div><strong>${escape(doc.filename)}</strong><small>每次下载均校验 SHA-256，原件不被编辑覆盖</small></div><div class="source-detail-actions">${canPreview ? button('查看原件', 'preview-document', `data-id="${doc.id}"`, 'quiet small') : ''}${button('下载原件', 'download-document', `data-id="${doc.id}"`, 'secondary small')}</div></div>` : quietNote('这条记录未附原件，请保留其他来源并补齐资料。')}<p class="page-note">记录版本 ${record.version} · 最近保存 ${escape(new Date(record.updated_at).toLocaleString('zh-CN', { hour12: false }))}</p></div><div class="modal-footer split">${button('删除记录', 'delete-record', `data-id="${record.id}"`, 'quiet danger-text')}${button('编辑记录', 'edit-record', `data-id="${record.id}"`, 'primary')}</div>`);
+}
+function openDailyRecordForm(kind, day) {
+  if (!['symptom', 'medication'].includes(kind) || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < '1900-01-01' || day > state.data.today || !Number.isFinite(Date.parse(day + 'T12:00:00Z')) || new Date(day + 'T12:00:00Z').toISOString().slice(0, 10) !== day) {
+    toast('请选择今天或之前的有效记录日期', true);
+    return false;
+  }
+  return recordForm(kind, null, '', day);
 }
 async function download(path, filename) { const blob = await request(path, { binary: true }); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); }
 function mobileMenu() {
@@ -536,15 +676,15 @@ function mobileMenu() {
 function importMenu() {
   if (!canLeave(importMenu)) return;
   render();
-  openModal('把资料留好', `<div class="modal-body"><p>选择一种方式。原件先保存在运行服务的电脑，不会自动发送给模型。</p><div class="import-options">${button(icon('camera') + '<strong>拍一张</strong><small>报告 / 处方 / 一餐</small>', 'pick-camera')}${button(icon('folder') + '<strong>从相册选</strong><small>JPG / PNG</small>', 'pick-album')}${button(icon('file') + '<strong>选文件</strong><small>PDF / 图片 / TXT</small>', 'pick-files')}${button(icon('plus') + '<strong>粘贴文字</strong><small>保存为文字原件</small>', 'paste-text')}</div><p class="page-note">单份 20 MB，每批最多 50 份。HEIC / HEIF 请先导出 JPG 并保留原图；不自动转换、裁剪或去除照片定位信息。</p><hr><h3>手机与电脑之间</h3><p>只手动互传原始资料（含 TXT 随记），不自动同步病历、科室确认、餐单或密钥。</p><div class="import-options">${button('导入手机资料包', 'transfer-import')}${button('导出给手机（未加密）', 'transfer-export')}</div><p><a class="text-link" href="/phone/" target="_blank" rel="noopener">在新窗口预览手机本地档案</a></p><small>手机实际使用需要单独部署 HTTPS 静态版；不能用手机访问电脑的 127.0.0.1。两个档案不会自动连通。</small></div>`);
+  openModal('上传资料', `<div class="modal-body"><p>选择一种方式上传报告、处方或照片。文件只保存在这台电脑，不会自动发送给模型。</p><div class="import-options">${button(icon('camera') + '<strong>拍一张</strong><small>报告 / 处方 / 一餐</small>', 'pick-camera')}${button(icon('folder') + '<strong>从相册选</strong><small>JPG / PNG</small>', 'pick-album')}${button(icon('file') + '<strong>选文件</strong><small>PDF / 图片 / TXT</small>', 'pick-files')}${button(icon('plus') + '<strong>粘贴文字</strong><small>保存为文字原件</small>', 'paste-text')}</div><p class="page-note">单份 20 MB，每批最多 50 份。HEIC / HEIF 请先导出 JPG 并保留原图；不自动转换、裁剪或去除照片定位信息。</p><hr><h3>手机与电脑之间</h3><p>只手动互传原始资料（含 TXT 随记），不自动同步病历、科室确认、餐单或密钥。</p><div class="import-options">${button('导入手机资料包', 'transfer-import')}${button('导出给手机（未加密）', 'transfer-export')}</div><p><a class="text-link" href="/phone/" target="_blank" rel="noopener">在新窗口预览手机本地档案</a></p><small>手机实际使用需要单独部署 HTTPS 静态版；不能用手机访问电脑的 127.0.0.1。两个档案不会自动连通。</small></div>`);
 }
 async function uploadFiles(files) {
   if (!files.length || state.importBusy) return;
   if (files.length > 50) { toast('每次最多选择 50 份，请分批导入', true); return; }
-  if (!openModal('导入进度', '<div class="modal-body"><p>每份独立保存。失败项可重试，已成功的不会回滚。</p><ul id="import-progress" class="import-progress" aria-live="polite"></ul></div><div class="modal-footer">' + button('关闭', 'close-modal') + '</div>')) return;
+  if (!openModal('上传进度', '<div class="modal-body"><p>每份独立保存。失败项可重试，已成功的不会回滚。</p><ul id="import-progress" class="import-progress" aria-live="polite"></ul></div><div class="modal-footer">' + button('关闭', 'close-modal') + '</div>')) return;
   state.importBusy = true;
   const progress = [], failed = [];
-  let imported = 0, duplicates = 0;
+  let imported = 0, duplicates = 0, lastDocId = '';
   const update = () => { document.querySelector('#import-progress').innerHTML = progress.map(item => `<li><strong>${escape(item.name)}</strong><span>${escape(item.status)}</span></li>`).join(''); };
   try {
     for (const file of files) {
@@ -553,14 +693,17 @@ async function uploadFiles(files) {
         if (!file.size || file.size > 20 * 1024 * 1024) throw new Error('为空或超过 20 MB');
         if (!/\.(pdf|png|jpe?g|txt)$/i.test(file.name)) throw new Error('仅支持 PDF / JPG / PNG / TXT；HEIC 请先导出为 JPG');
         const result = await request('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' }, body: file });
+        if (result.id) lastDocId = result.id;
         result.duplicate ? duplicates++ : imported++; entry.status = result.duplicate ? '内容已存在，未重复保存' : '已保存到电脑';
       } catch (error) { entry.status = '未保存：' + error.message; failed.push(file); }
       update();
     }
     state.failedImports = failed;
-    if (failed.length) modal.querySelector('.modal-footer').insertAdjacentHTML('afterbegin', button('重试未保存项', 'retry-import'));
+    const footer = modal.querySelector('.modal-footer');
+    if (footer && lastDocId) footer.insertAdjacentHTML('beforeend', button('对照原件手动记录', 'extract-document', `data-id="${escape(lastDocId)}"`, 'primary'));
+    if (footer && failed.length) footer.insertAdjacentHTML('afterbegin', button('重试未保存项', 'retry-import'));
     await refresh();
-    toast(`导入 ${imported} 份，重复 ${duplicates} 份，未保存 ${failed.length} 份`, failed.length > 0);
+    toast(`上传 ${imported} 份，重复 ${duplicates} 份，未保存 ${failed.length} 份`, failed.length > 0);
   } catch (error) { toast(error.message, true); }
   finally { state.importBusy = false; }
 }
@@ -569,10 +712,12 @@ async function saveMeal(meal, changes, day = state.mealDate) { const plan = stat
 
 document.addEventListener('click', async event => {
   if (event.target.closest('.skip-link')) { event.preventDefault(); document.querySelector('#main-content')?.focus(); document.querySelector('#main-content')?.scrollIntoView(); return; }
+  const activeMenu = event.target.closest('.doc-more');
+  for (const menu of document.querySelectorAll?.('details.doc-more[open]') || []) { if (menu !== activeMenu || event.target.closest('[data-action]')) menu.open = false; }
   const link = event.target.closest('a[href^="#"]');
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); navigate(link.getAttribute('href')); return; }
   const target = event.target.closest('[data-action]');
-  if (!target || target.disabled) return;
+  if (!target || target.disabled || !state.data) return;
   const action = target.dataset.action, id = target.dataset.id;
   if (state.importBusy) { toast('正在导入，请稍候'); return; }
   try {
@@ -597,7 +742,7 @@ document.addEventListener('click', async event => {
     else if (action === 'specialty-add') { if (recordForm()) modal.querySelector('[name="department"]').value = state.specialty; }
     else if (action === 'open-inbox') { openModal('待分类与待核对资料', `<div class="modal-body">${state.data.documents.filter(doc => !doc.routing?.links.length || doc.routing.status !== 'confirmed').map(routingCard).join('') || '<p>没有待分类资料。</p>'}</div>`, 'record-modal'); }
     else if (action === 'route-document') routeModal(state.data.documents.find(doc => doc.id === id));
-    else if (action === 'ai-route') { const item = state.data.analyses.find(item => item.id === id); routeModal(state.data.documents.find(doc => doc.id === item.document_id), item.result.departments); }
+    else if (action === 'ai-route') { const item = state.data.analyses.find(item => item.id === id), doc = state.data.documents.find(entry => entry.id === item.document_id); if (!doc) throw new Error('关联原件已删除，请刷新页面'); routeModal(doc, item.result.departments); }
     else if (action === 'analyze-document') { const proceed = () => { selectTask('document'); state.aiDocument = id; state.aiText = ''; modal.close(); navigate('assistant?task=document'); }; if (canLeave(proceed)) proceed(); }
     else if (action === 'review-excerpt') { const item = state.data.analyses.find(item => item.id === id), entry = item.result.excerpts?.[Number(target.dataset.index)]; if (!entry) throw new Error('摘录已失效，请重新打开草稿'); if (!recordForm('observation', null, item.document_id || '')) return; modal.querySelector('[name="title"]').value = entry.title; modal.querySelector('[name="department"]').value = entry.department; modal.querySelector('[name="date"]').value = ''; modal.querySelector('[name="source_label"]').value = ('AI 摘录候选，须对照原件：' + entry.location).slice(0, 240); modal.querySelector('[name="notes"]').value = '待核对原文：' + entry.quote; }
     else if (action === 'close-modal') closeModal();
@@ -612,19 +757,40 @@ document.addEventListener('click', async event => {
     else if (action === 'pick-camera') document.querySelector('#camera-upload').click();
     else if (action === 'pick-album') document.querySelector('#album-upload').click();
     else if (action === 'pick-files') document.querySelector('#file-upload').click();
+    else if (action === 'record-upload') modal.querySelector('#record-doc-upload')?.click();
     else if (action === 'retry-import') await uploadFiles(state.failedImports || []);
     else if (action === 'paste-text') openModal('保存文字原件', `<form id="text-import-form"><div class="modal-body">${inputField('原件名称', 'filename', '', 'text', 'required maxlength="150"', '无需加 .txt 后缀')}${textArea('粘贴报告文字或写下个人记录', 'content', '', 'required')}<p>只存为 UTF-8 原件，不自动录入已核实病历。</p><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消', 'close-modal')}<button type="submit" class="button primary">保存文字原件</button></div></form>`);
     else if (action === 'transfer-import') document.querySelector('#transfer-upload').click();
     else if (action === 'transfer-export') confirmation('导出未加密的原件互传包？', '包含全部原始文件，不包含病历、餐单、科室确认或 Key。请在手机资料版“备份互传”导入。下载副本未加密，不要公开分享或上传 GitHub。', () => download('/api/transfer', '知己资料.hj-transfer.json'), '导出原件资料包');
     else if (action === 'extract-document') recordForm('observation', null, id);
     else if (action === 'download-document') { const doc = state.data.documents.find(item => item.id === id); await download('/api/documents/' + id, doc.filename); toast('原件已校验，下载已开始'); }
-    else if (action === 'preview-document') { const doc = state.data.documents.find(item => item.id === id); const blob = await request('/api/documents/' + id, { binary: true }); const content = await blob.text(); if (!target.isConnected || modal.open) return; openModal(escape(doc.filename), `<div class="modal-body"><p class="page-note">原始文字，仅展示，不自动转换为已核实记录。</p><pre class="document-preview">${escape(content.slice(0, 150000))}</pre>${content.length > 150000 ? '<p>预览已截断，下载可查看完整文件。</p>' : ''}</div><div class="modal-footer">${button('摘录到记录', 'extract-document', `data-id="${id}"`, 'primary')}</div>`); }
+    else if (action === 'toggle-zoom') { const image = modal.querySelector('.doc-image-preview'); if (image) image.classList.toggle('zoomed'); }
+    else if (action === 'preview-document') {
+      const doc = state.data.documents.find(item => item.id === id);
+      if (doc.mime === 'application/pdf') { await download('/api/documents/' + id, doc.filename); toast('原件已校验，下载已开始'); return; }
+      const fromDetail = Boolean(target.closest('dialog'));
+      const sequence = ++state.previewSeq;
+      const blob = await request('/api/documents/' + id, { binary: true });
+      if (sequence !== state.previewSeq || !target.isConnected || (fromDetail ? !modal.open : modal.open)) return;
+      if (doc.mime.startsWith('image/')) {
+        const url = URL.createObjectURL(blob);
+        if (openModal(escape(doc.filename), `<div class="modal-body"><p class="page-note">本机图像原件，仅展示，不自动识字或作为诊断依据。</p><div class="doc-image-stage"><img class="doc-image-preview" data-action="toggle-zoom" src="${url}" alt="${escape(doc.filename)}"></div></div><div class="modal-footer split">${button('放大 / 适应', 'toggle-zoom', '', 'secondary')}<div>${button('下载原件', 'download-document', `data-id="${id}"`, 'quiet')}${button('对照摘录到记录', 'extract-document', `data-id="${id}"`, 'primary')}</div></div>`, 'record-modal')) {
+          state.previewURLs.push(url);
+        } else {
+          URL.revokeObjectURL(url);
+        }
+      } else {
+        const content = await blob.text();
+        if (sequence !== state.previewSeq || !target.isConnected || (fromDetail ? !modal.open : modal.open)) return;
+        openModal(escape(doc.filename), `<div class="modal-body"><p class="page-note">原始文字，仅展示，不自动转换为已核实记录。</p><pre class="document-preview">${escape(content.slice(0, 150000))}</pre>${content.length > 150000 ? '<p>预览已截断，下载可查看完整文件。</p>' : ''}</div><div class="modal-footer">${button('对照摘录到记录', 'extract-document', `data-id="${id}"`, 'primary')}</div>`);
+      }
+    }
     else if (action === 'delete-document') { const doc = state.data.documents.find(item => item.id === id); confirmation('移除原始资料？', `将移除“${doc.filename}”。如仍有关联记录，系统会拒绝删除。原件移除后只能从备份恢复。`, async () => { await request('/api/documents/' + id, { method: 'DELETE' }); await refresh(); toast('原始资料已移除'); }, '移除原件'); }
     else if (action === 'care-tab') navigate('care?tab=' + target.dataset.kind);
     else if (action === 'generate-plan') { target.disabled = true; await request('/api/plans', { method: 'POST', json: { date: state.mealDate } }); await refresh(); toast('餐单已保存，请再次核对配料'); }
     else if (action === 'swap-meal') { await saveMeal(target.dataset.meal, { swap: true }); toast('已替换，实际饮食记录未改变'); }
     else if (action === 'log-meal') { const meal = target.dataset.meal, plan = state.data.plans.find(item => item.date === state.mealDate), entry = plan.meals[meal]; openModal('记录实际饮食', `<form id="meal-log-form" data-meal="${meal}" data-date="${plan.date}" data-revision="${plan.revision}"><div class="modal-body">${textArea('实际吃了什么 / 份量 / 与计划的不同', 'note', entry.note)}<label class="check-label"><input type="checkbox" name="eaten" ${entry.eaten ? 'checked' : ''}>已用餐</label><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消', 'close-modal')}<button class="button primary" type="submit">保存实际记录</button></div></form>`); modal.querySelector('[name="note"]').maxLength = 1000; }
-    else if (action === 'shopping') { const plan = state.data.plans.find(item => item.date === state.mealDate); const ingredients = [...new Set(Object.values(plan.meals).flatMap(entry => state.data.recipes.find(item => item.id === entry.recipe_id).ingredients))]; openModal('这一天的采购清单', `<div class="modal-body"><p class="page-note">${fmtDate(state.mealDate)} · 份量为示例，调味料及包装配料另行核对。</p><div class="shopping-checks">${ingredients.map(item => `<label class="check-label"><input type="checkbox">${escape(item)}</label>`).join('')}</div><small>清单勾选仅本次查看有效，不改变餐单或用餐记录。</small></div>`); }
+    else if (action === 'shopping') { const plan = state.data.plans.find(item => item.date === state.mealDate); const ingredients = [...new Set(Object.values(plan.meals).flatMap(entry => state.data.recipes.find(item => item.id === entry.recipe_id)?.ingredients || []))]; openModal('这一天的采购清单', `<div class="modal-body"><p class="page-note">${fmtDate(state.mealDate)} · 份量为示例，调味料及包装配料另行核对。</p><div class="shopping-checks">${ingredients.map(item => `<label class="check-label"><input type="checkbox">${escape(item)}</label>`).join('')}</div><small>清单勾选仅本次查看有效，不改变餐单或用餐记录。</small></div>`); }
     else if (action === 'ask-example') { if (canLeave(() => ask(target.dataset.question))) await ask(target.dataset.question); }
     else if (action === 'print') window.print();
     else if (action === 'backup') confirmation('导出完整备份', 'ZIP 中包含个人资料、全部记录和原始附件，未加密。请只保存到自己控制的安全位置，不要上传 GitHub 或发送给无关人员。', async () => { await download('/api/backup', '健康手记备份-' + state.data.today + '.zip'); await refresh(); toast('完整备份下载已开始'); }, '导出到本机');
@@ -671,7 +837,7 @@ document.addEventListener('submit', async event => {
   } catch (error) { if (message?.isConnected) message.textContent = error.message; else toast(error.message, true); }
   finally { delete form.dataset.saving; controls.forEach(control => { control.disabled = false; }); if (succeeded) { delete form.dataset.dirty; if (form.id !== 'cloud-analysis-form') render(); } }
 });
-document.addEventListener('input', event => { const form = event.target.closest('form'); if (form && !['cloud-consent-form', 'cloud-analysis-form'].includes(form.id)) form.dataset.dirty = 'true'; });
+document.addEventListener('input', event => { const form = event.target.closest('form'); if (!form || event.target.id === 'record-doc-upload' || ['cloud-consent-form', 'cloud-analysis-form'].includes(form.id) || form.classList?.contains('daily-quick-form')) return; form.dataset.dirty = 'true'; });
 document.addEventListener('input', event => { if (event.target.id === 'record-search') { state.query = event.target.value; document.querySelector('#timeline-results').innerHTML = timelineResults(); } if (event.target.id === 'specialty-search') { state.specialtyQuery = event.target.value; document.querySelector('#specialty-results').innerHTML = specialtyFolders(); } if (event.target.closest('#cloud-analysis-form')) { const data = new FormData(event.target.closest('form')); state.aiText = String(data.get('text') || ''); state.aiDocument = String(data.get('document_id') || ''); state.aiProfile = data.has('include_profile'); state.aiRecords = data.has('include_records'); } });
 document.addEventListener('change', async event => {
   const target = event.target;
@@ -717,6 +883,33 @@ document.addEventListener('change', async event => {
     state.aiDocument = target.value;
     render();
   }
+  if (target.name === 'document_id' && target.closest('#record-form')) {
+    loadReferencePreview(target.value);
+  }
+  if (target.id === 'record-doc-upload') {
+    const file = target.files[0], form = target.closest('form'); target.value = '';
+    if (!file || !form || state.importBusy || form.dataset.saving === 'true') return;
+    const status = form.querySelector('#record-doc-status'), message = form.querySelector('.form-message');
+    if (message) message.textContent = '';
+    if (!file.size || file.size > 20 * 1024 * 1024) { if (message) message.textContent = '文件为空或超过 20 MB'; return; }
+    if (!/\.(pdf|png|jpe?g|txt)$/i.test(file.name)) { if (message) message.textContent = '仅支持 PDF / JPG / PNG / TXT；HEIC 请先导出为 JPG'; return; }
+    const controls = [...form.querySelectorAll('input, textarea, select, button')].filter(control => !control.disabled);
+    form.dataset.saving = 'true'; state.importBusy = true; controls.forEach(control => { control.disabled = true; });
+    try {
+      const doc = await request('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' }, body: file });
+      await refresh(false);
+      if (!form.isConnected) return;
+      const select = form.querySelector('[name="document_id"]');
+      if (select) {
+        if (![...select.options].some(option => option.value === doc.id)) { const option = document.createElement('option'); option.value = doc.id; option.textContent = doc.filename; select.append(option); }
+        select.value = doc.id;
+      }
+      form.dataset.dirty = 'true';
+      if (status) status.textContent = doc.duplicate ? '已关联本机已有原件，未重复保存。' : '原件已保存到本机并关联；保存记录后绑定生效。';
+      loadReferencePreview(doc.id);
+    } catch (error) { if (message?.isConnected) message.textContent = error.message; else toast(error.message, true); }
+    finally { delete form.dataset.saving; state.importBusy = false; controls.forEach(control => { control.disabled = false; }); }
+  }
   if (target.id === 'kind-filter') state.kind = target.value;
   if (target.id === 'department-filter') state.department = target.value;
   if (target.id === 'topic-filter') state.topic = target.value;
@@ -729,12 +922,14 @@ document.addEventListener('change', async event => {
   if (target.id === 'transfer-upload') { const file = target.files[0]; target.value = ''; if (file) { if (file.size > 58 * 1024 * 1024) { toast('资料包超过 58 MB', true); return; } confirmation('只新增原件，不覆盖其他资料', '这不是完整病历同步。资料包会先整体校验，再在一个事务中新增原件；重复内容保留电脑原有名称与分类。不会传播删除。', async () => { state.importBusy = true; try { const result = await request('/api/transfer', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Confirm-Transfer': 'append-originals' }, body: file }); await refresh(); toast(`新增 ${result.imported} 份，跳过重复 ${result.duplicates} 份`); } finally { state.importBusy = false; } }, '校验并新增原件'); } }
   if (target.id === 'restore-upload') { const file = target.files[0]; target.value = ''; if (file) confirmation('恢复完整备份到空档案', '系统将检查文件结构、原件哈希和记录引用。仅允许恢复到全新空档案，不会覆盖已有资料。请确认备份来自可信的个人副本。', async () => { const result = await request('/api/restore', { method: 'POST', headers: { 'Content-Type': 'application/zip', 'X-Confirm-Restore': 'empty-vault' }, body: file }); await refresh(); toast(`已恢复 ${result.records} 条记录、${result.documents} 份原件`); }, '校验并恢复'); }
 });
+document.addEventListener('keydown', event => { if (event.key === 'Escape') { for (const menu of document.querySelectorAll?.('details.doc-more[open]') || []) menu.open = false; } });
 document.addEventListener('dragover', event => { const zone = event.target.closest('#upload-zone'); if (zone) { event.preventDefault(); zone.classList.add('dragging'); } });
 document.addEventListener('dragleave', event => event.target.closest('#upload-zone')?.classList.remove('dragging'));
 document.addEventListener('drop', async event => { const zone = event.target.closest('#upload-zone'); if (zone) { event.preventDefault(); zone.classList.remove('dragging'); await uploadFiles([...event.dataTransfer.files]); } });
 window.addEventListener('hashchange', () => { const destination = location.hash; if (!canLeave(() => navigate(destination))) { history.replaceState(null, '', state.locationHash || '#home'); return; } if (modal.open) modal.close(); render(); window.scrollTo(0, 0); document.querySelector('#main-content')?.focus({ preventScroll: true }); });
-window.addEventListener('beforeunload', event => { if (dirtyForms().length || document.querySelector('#app form[data-saving="true"], dialog[open] form[data-saving="true"]') || state.aiBusy || state.importBusy) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('beforeunload', event => { if (dirtyForms().length || document.querySelector('#app form[data-saving="true"], dialog[open] form[data-saving="true"]') || state.aiBusy || state.importBusy || (typeof WearableUI !== 'undefined' && WearableUI.hasQuickDraft?.())) { event.preventDefault(); event.returnValue = ''; } });
 modal.addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
+modal.addEventListener('close', () => { if (!modal.open) { state.previewSeq++; revokePreviewURLs(); } });
 modal.addEventListener('click', event => { if (event.target === modal) { const bounds = modal.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeModal(); } });
 document.querySelector('#leave-cancel').addEventListener('click', () => { leaveModal.close(); state.leaveCallback = null; });
 document.querySelector('#leave-confirm').addEventListener('click', () => { const callback = state.leaveCallback; state.leaveCallback = null; leaveModal.close(); if (callback) callback(); });
@@ -742,5 +937,7 @@ leaveModal.addEventListener('cancel', () => { state.leaveCallback = null; });
 if (typeof WearableUI !== 'undefined') WearableUI.configure({ data: () => state.data, route: () => state.route, request, render, refresh, toast, escape, badge, header, inputField, selectField, openModal, confirmation, canLeave, navigate,
   modalOpen: () => modal.open, closeSavedModal: () => modal.close(), replaceDay: day => { if (state.route === 'wearables') history.replaceState(null, '', '#wearables?date=' + day); },
   openPlan: day => { const proceed = () => { state.mealDate = day; navigate('meals'); }; if (canLeave(proceed)) proceed(); },
+  openRecordForm: openDailyRecordForm,
+  openRecordDetail: id => detail(id),
 });
 refresh().catch(error => { root.innerHTML = `<div class="loading-screen"><h1>暂时无法打开档案</h1><p>${escape(error.message)}</p><p>确认本地服务仍在运行，然后刷新页面。不要删除资料目录。</p></div>`; });

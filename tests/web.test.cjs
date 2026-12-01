@@ -210,3 +210,79 @@ test('summary keeps medication dates, source, symptom triggers and diet notes', 
   assert.ok(run('summaryView()').includes('合成饮食医嘱'));
   run(`state.data.profile.diet_notes=''`);
 });
+
+test('trend chart renders reference band only when bounds match and single value renders range bar', () => {
+  const consistent = run(`chart([
+    {title:'空腹血糖',date:'2026-01-01',verification:'verified',data:{value:5.1,comparator:'=',unit:'mmol/L',reference_low:3.9,reference_high:6.1}},
+    {title:'空腹血糖',date:'2026-02-01',verification:'verified',data:{value:6.8,comparator:'=',unit:'mmol/L',reference_low:3.9,reference_high:6.1}}
+  ], true)`);
+  assert.ok(consistent.includes('ref-band'));
+  assert.ok(consistent.includes('chart-point out'));
+  assert.ok(!/NaN|Infinity|style=/.test(consistent));
+  const mismatched = run(`chart([
+    {title:'空腹血糖',date:'2026-01-01',verification:'verified',data:{value:5.1,comparator:'=',unit:'mmol/L',reference_low:3.9,reference_high:6.1}},
+    {title:'空腹血糖',date:'2026-02-01',verification:'verified',data:{value:5.4,comparator:'=',unit:'mmol/L',reference_low:3.5,reference_high:6.0}}
+  ], true)`);
+  assert.ok(!mismatched.includes('ref-band'));
+  const single = run(`chart([
+    {title:'空腹血糖',date:'2026-01-01',verification:'verified',data:{value:5.2,comparator:'=',unit:'mmol/L',reference_low:3.9,reference_high:6.1}}
+  ], true)`);
+  assert.ok(single.includes('range-bar-chart'));
+  assert.ok(single.includes('至少需要两条'));
+  assert.ok(!single.includes('chart-line'));
+  assert.ok(!/NaN|Infinity|style=/.test(single));
+  const tight = run(`rangeBar({title:'极端值',date:'2026-01-01',verification:'verified',data:{value:120,comparator:'=',unit:'U/L',reference_low:3.9,reference_high:4.1}})`);
+  assert.ok(tight.includes('3.9～4.1'));
+  assert.ok(!/NaN|Infinity|style=/.test(tight));
+  assert.equal(run(`rangeBar({title:'极端溢出',date:'2026-01-01',verification:'verified',data:{value:1e308,comparator:'=',unit:'x',reference_low:-1e308,reference_high:1}})`), '');
+});
+
+test('blank vault shows onboarding checklist and documents view enables image preview only for text/image', () => {
+  assert.ok(run('homeView()').includes('onboarding-card'));
+  run(`state.data.documents=[{id:'img1',filename:'化验单.jpg',mime:'image/jpeg',size:2048,links:0,sha256:'a'.repeat(64),created_at:'2026-11-01T00:00:00Z'},{id:'pdf1',filename:'报告.pdf',mime:'application/pdf',size:4096,links:0,sha256:'b'.repeat(64),created_at:'2026-11-01T00:00:00Z'}]`);
+  assert.ok(!run('homeView()').includes('onboarding-card'));
+  const docsHtml = run('documentsView()');
+  assert.ok(docsHtml.includes('data-action="preview-document" data-id="img1"'));
+  assert.ok(!docsHtml.includes('data-action="preview-document" data-id="pdf1"'));
+  run('state.data.documents=[]');
+});
+
+test('archive actions use clear upload-vs-manual wording and record form supports inline attachment upload', () => {
+  const home = run('homeView()'), timeline = run('timelineView()');
+  assert.ok(home.includes('上传资料') && home.includes('手动记录'));
+  assert.ok(timeline.includes('上传资料') && timeline.includes('手动记录'));
+  assert.ok(!home.includes('导入资料') && !home.includes('新增记录'));
+  assert.ok(!timeline.includes('导入报告') && !timeline.includes('新增记录'));
+});
+
+test('archive empty states show task choices instead of empty filters and duplicate document lists', () => {
+  const original = run('JSON.stringify(state.data)');
+  try {
+    run('state.data.records=[];state.data.documents=[]');
+    const timeline = run('timelineView()'), documents = run('documentWorkspaceView()');
+    for (const label of ['上传体检 / 检查报告', '记一次看病', '录一条检验指标', '记正在吃的药']) assert.ok(timeline.includes(label), label);
+    assert.ok(!timeline.includes('id="record-search"'));
+    assert.ok(documents.includes('id="upload-zone"'));
+    assert.ok(documents.includes('不会自动发给模型'));
+    assert.ok(!documents.includes('报告分科与整理'));
+    assert.ok(!documents.includes('doc-card-list'));
+  } finally { run(`state.data=${original}`); }
+});
+
+test('merged document cards retain safe actions and do not render each original twice', () => {
+  const original = run('JSON.stringify(state.data.documents)');
+  try {
+    run(`state.data.documents=[{id:'img-safe',filename:'<img src=x onerror=alert(1)>.png',mime:'image/png',size:100,links:1,sha256:'a'.repeat(64),created_at:'2026-01-01T00:00:00Z',routing:{status:'pending',links:[]}},{id:'pdf-safe',filename:'synthetic.pdf',mime:'application/pdf',size:200,links:0,sha256:'b'.repeat(64),created_at:'2026-01-01T00:00:00Z'}]`);
+    const html = run('documentWorkspaceView()');
+    assert.equal((html.match(/class="doc-card"/g) || []).length, 2);
+    assert.equal((html.match(/class="doc-card-list"/g) || []).length, 1);
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;.png'));
+    assert.ok(!html.includes('<img src=x'));
+    assert.ok(html.includes('下载查看'));
+    assert.ok(!html.includes('data-action="preview-document" data-id="pdf-safe"'));
+    const more = html.slice(html.indexOf('<details class="doc-more"'), html.indexOf('</details>'));
+    for (const action of ['route-document', 'download-document', 'delete-document']) assert.ok(more.includes(`data-action="${action}"`));
+    assert.ok(more.includes('校验标识'));
+    assert.ok(html.includes('未分科，可稍后整理'));
+  } finally { run(`state.data.documents=${original}`); }
+});

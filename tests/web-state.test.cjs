@@ -12,7 +12,7 @@ const fixture = {
   nutrition_notice: '合成', safety: '合成测试', data_directory: '/synthetic',
 };
 
-function harness() {
+function harness(wearableUI = null) {
   const listeners = {}, windowListeners = {}, modalListeners = {}, requests = [];
   const elements = new Map();
   const root = { innerHTML: '' }, toast = {}, dirty = [];
@@ -22,6 +22,7 @@ function harness() {
   const leaveModal = { ...modal, addEventListener(name, callback) { leaveListeners[name] = callback; } };
   const location = { hash: '#home' };
   const context = vm.createContext({
+    ...(wearableUI ? { WearableUI: wearableUI } : {}),
     URL, URLSearchParams, console, location,
     history: { replaceState(data, title, hash) { location.hash = hash; } },
     setTimeout: () => 1, clearTimeout() {},
@@ -61,6 +62,85 @@ function form(id, fields, dataset = {}) {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('daily top navigation includes review subroute and preserves the selected date', () => {
+  const app = harness({ configure() {}, state: { day: '2026-10-05' }, requestedTab: () => 'review', view: () => '<h1>近期回顾</h1>' });
+  const html = app.run('views.wearables()');
+  assert.ok(html.includes('href="#wearables?date=2026-10-05"'));
+  assert.ok(html.includes('href="#wearables?tab=review&date=2026-10-05" class="active"'));
+  assert.ok(html.includes('href="#meals"'));
+  assert.ok(html.includes('近期回顾'));
+  assert.equal(app.run(`routeState('#wearables?tab=review&date=2026-10-05',state.data).route`), 'wearables');
+});
+
+test('leaving daily draft for review still requires confirmation rather than silently discarding', () => {
+  let hasDraft = true;
+  const app = harness({ configure() {}, hasQuickDraft: () => hasDraft, clearQuickDrafts() { hasDraft = false; } });
+  app.location.hash = '#wearables?date=2026-10-05'; app.run("state.route='wearables'");
+  app.run("navigate('wearables?tab=review&date=2026-10-05')");
+  assert.equal(app.leaveModal.open, true);
+  app.leaveListeners['#leave-cancel']();
+  assert.equal(hasDraft, true);
+  assert.equal(app.location.hash, '#wearables?date=2026-10-05');
+  app.run("navigate('wearables?tab=review&date=2026-10-05')");
+  app.leaveListeners['#leave-confirm']();
+  assert.equal(hasDraft, false);
+  assert.equal(app.location.hash, '#wearables?tab=review&date=2026-10-05');
+});
+
+test('daily record form prefills past dates without changing the selected journal or issuing requests', () => {
+  const app = harness();
+  app.location.hash = '#wearables?date=2026-10-05';
+  app.run(`state.route='wearables'`);
+  assert.equal(app.run(`openDailyRecordForm('symptom','2026-10-05')`), true);
+  assert.ok(app.modal.innerHTML.includes('name="date" value="2026-10-05"'));
+  assert.ok(app.modal.innerHTML.includes('value="symptom" selected'));
+  app.run('closeModal()');
+  assert.equal(app.run(`openDailyRecordForm('medication','2026-10-05')`), true);
+  assert.ok(app.modal.innerHTML.includes('name="start_date" value="2026-10-05"'));
+  assert.equal(app.location.hash, '#wearables?date=2026-10-05');
+  assert.equal(app.requests.length, 0);
+});
+
+test('daily entry rejects invalid or future dates and unsupported kinds', () => {
+  const app = harness();
+  for (const [kind, day] of [['symptom', '2026-02-30'], ['medication', '2027-01-01'], ['symptom', '1899-01-01'], ['condition', '2026-10-05']]) {
+    assert.equal(app.run(`openDailyRecordForm('${kind}','${day}')`), false);
+    assert.equal(app.modal.open, false);
+  }
+});
+
+test('daily page has only the page storage notice, not extra sidebar or footer privacy banners', () => {
+  const app = harness({ configure() {}, enter() {}, view: () => '<section class="daily-local-strip">本机保存与备份</section>', hydrateThumbs() {}, state: { day: '2026-11-13' } });
+  app.location.hash = '#wearables'; app.run('render()');
+  assert.ok(!app.root.innerHTML.includes('sidebar-bottom'));
+  assert.ok(!app.root.innerHTML.includes('本地模式'));
+  assert.ok(!app.root.innerHTML.includes('云端分析逐次确认'));
+  assert.equal((app.root.innerHTML.match(/本机保存与备份/g) || []).length, 1);
+});
+
+test('symptom save from journal posts once to shared records and refreshes the journal without navigation', async () => {
+  let adapter;
+  const app = harness({ configure(value) { adapter = value; }, enter() {}, view: () => '<div>daily synthetic view</div>', hydrateThumbs() {}, state: { day: '2026-10-05' } });
+  app.location.hash = '#wearables?date=2026-10-05';
+  app.run(`state.route='wearables'`);
+  assert.equal(adapter.openRecordForm('symptom', '2026-10-05'), true);
+  const entry = form('record-form', [['kind', 'symptom'], ['date', '2026-10-05'], ['title', '合成症状'], ['department', '全科'], ['topic', ''], ['notes', ''], ['source_label', '个人自述'], ['document_id', ''], ['severity', '2'], ['status', 'ongoing'], ['duration', ''], ['triggers', '']], { dirty: 'true' });
+  const pending = app.listeners.submit[0]({ target: entry, preventDefault() {} });
+  assert.equal(app.requests[0].url, '/api/records');
+  const payload = JSON.parse(app.requests[0].options.body);
+  assert.equal(payload.date, '2026-10-05');
+  assert.equal(payload.kind, 'symptom');
+  assert.equal(payload.verification, 'pending');
+  await app.listeners.submit[0]({ target: entry, preventDefault() {} });
+  assert.equal(app.requests.length, 1);
+  const saved = { ...payload, id: 'shared-symptom', version: 1 };
+  app.requests[0].resolve(saved); await tick();
+  app.requests[1].resolve({ ...fixture, records: [saved] }); await pending;
+  assert.equal(adapter.data().records[0].id, 'shared-symptom');
+  assert.equal(app.location.hash, '#wearables?date=2026-10-05');
+  assert.equal(entry.dataset.dirty, undefined);
+});
+
 test('all archive pages provide links to overview and medical summary outside hidden sidebar', () => {
   const app = harness();
   for (const route of ['home', 'timeline', 'departments', 'documents', 'trends', 'care', 'summary']) {
@@ -70,6 +150,18 @@ test('all archive pages provide links to overview and medical summary outside hi
     assert.ok(navigation.includes('href="#summary"'), route);
     assert.ok(navigation.includes(`href="#${route}" class="active"`), route);
   }
+});
+
+test('desktop duplicate archive destinations are mobile-only while all routes remain linked', () => {
+  const app = harness();
+  const html = app.run(`sectionTabs(archiveTabs,'documents','诊疗与资料视图')`);
+  assert.match(html, /href="#home"[^>]*data-mobile-only="true"/);
+  assert.match(html, /href="#summary"[^>]*data-mobile-only="true"/);
+  assert.match(html, /href="#documents" class="active" aria-current="page"/);
+  assert.equal(app.run('archiveTabs.filter(item=>!item[2]).length'), 5);
+  assert.ok(app.run('views.home()').startsWith('<nav class="section-subtabs" aria-label="诊疗与资料视图" data-mobile-only="true">'));
+  assert.equal(app.run(`routes.find(item=>item[0]==='documents')[1]`), '报告原件');
+  assert.equal(app.run(`routes.find(item=>item[0]==='timeline')[1]`), '诊疗记录');
 });
 
 test('switching providers resets the previous model and image capability', async () => {
@@ -129,6 +221,42 @@ test('record form cannot overwrite a dirty dialog or crash when creation is refu
   app.modal.querySelector = selector => selector.includes('data-dirty') ? { dataset: { dirty: 'true' } } : null;
   assert.equal(app.run('recordForm()'), false);
   assert.equal(app.modal.innerHTML, 'synthetic unsaved input');
+});
+
+test('record form opens split reference pane when linked to a document and cleans preview URLs on close', () => {
+  const app = harness();
+  const revoked = [];
+  app.context.URL.revokeObjectURL = url => revoked.push(url);
+  app.run(`state.data.documents=[{id:'doc-img',filename:'报告.png',mime:'image/png',size:1234,sha256:'a'.repeat(64)}];state.previewURLs=['blob:synthetic-1']`);
+  assert.equal(app.run(`recordForm('observation', null, 'doc-img')`), true);
+  assert.ok(app.modal.className.includes('split-modal'));
+  assert.ok(app.modal.innerHTML.includes('id="record-ref-pane"'));
+  app.run('closeModal()');
+  assert.deepEqual(revoked, ['blob:synthetic-1']);
+  assert.equal(app.run('state.previewURLs.length'), 0);
+});
+
+test('unsaved quick meal draft prompts before leaving wearables route and clears on confirm', () => {
+  const app = harness();
+  let cleared = false;
+  app.context.WearableUI = { hasQuickDraft: () => !cleared, clearQuickDrafts: () => { cleared = true; }, view: () => '<div>wearables</div>', enter() {}, hydrateThumbs() {}, state: { day: '2026-11-13' } };
+  app.location.hash = '#wearables';
+  app.run(`state.route='wearables';navigate('home')`);
+  assert.equal(app.leaveModal.open, true);
+  assert.equal(app.location.hash, '#wearables');
+  assert.equal(cleared, false);
+  app.leaveListeners['#leave-confirm']();
+  assert.equal(cleared, true);
+  assert.equal(app.location.hash, '#home');
+});
+
+test('ai-route rejects deleted document safely without opening broken modal', async () => {
+  const app = harness();
+  app.run(`state.data.analyses=[{id:'a1',task:'document',document_id:'missing-doc',result:{departments:[{name:'全科',evidence:'synthetic'}]}}];state.data.documents=[]`);
+  const target = { disabled: false, isConnected: false, dataset: { action: 'ai-route', id: 'a1' }, closest: selector => selector === '[data-action]' ? target : null };
+  await app.listeners.click[0]({ target });
+  assert.equal(app.modal.open, false);
+  assert.equal(app.run('document.querySelector("#toast").className'), 'visible error');
 });
 
 test('Codex engine switching resets sharing and closes old consent', () => {
