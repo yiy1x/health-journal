@@ -6,6 +6,7 @@ const state = {
   data: null, route: 'home', query: '', kind: '', department: '', topic: '', care: 'medication', series: 0, mealDate: '',
   assistant: null, thinking: false, useModel: false, models: [], confirmation: null,
   aiEngine: 'api', aiActiveEngine: '', aiApproval: '', aiTask: 'breakfast', aiText: '', aiDocument: '', aiProfile: false, aiRecords: false, aiBusy: false, aiError: '',
+  aiStyle: '', consentPayload: null, consentSeq: 0,
   codexControlBusy: false, codexCancelBusy: false, codexError: '',
   importBusy: false, failedImports: [], taskDrafts: {}, leaveCallback: null, locationHash: '', previewURLs: [], previewSeq: 0,
   analysisId: '', specialty: '', specialtyQuery: '', specialtyGroup: '', specialtiesWithData: false,
@@ -79,6 +80,7 @@ const paths = {
 function icon(name, className = '') { return `<svg class="icon ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.file}</svg>`; }
 function escape(value) { return String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]); }
 function fmtDate(value, short = false) { return value ? (short ? value.slice(5).replace('-', '/') : value.replaceAll('-', '.')) : '未记录'; }
+function addDays(iso, count) { const date = new Date(iso + 'T12:00:00Z'); date.setUTCDate(date.getUTCDate() + count); return date.toISOString().slice(0, 10); }
 function numeric(value) { return String(value); }
 function localDate(value) { const date = new Date(value); return Number.isNaN(date.getTime()) ? '未记录' : date.toLocaleDateString('zh-CN'); }
 function records(kind) { return state.data.records.filter(record => !kind || record.kind === kind); }
@@ -100,7 +102,7 @@ async function request(path, options = {}) {
 let toastTimer;
 function toast(message, failure = false) { const element = document.querySelector('#toast'); element.textContent = message; element.className = failure ? 'visible error' : 'visible'; clearTimeout(toastTimer); toastTimer = setTimeout(() => { element.className = ''; }, 5500); }
 let refreshSequence = 0;
-async function refresh(renderPage = true) { const sequence = ++refreshSequence; const data = await request('/api/state'); if (sequence !== refreshSequence) return; state.data = data; if (!state.mealDate) state.mealDate = state.data.today; if (renderPage) render(); }
+async function refresh(renderPage = true) { const sequence = ++refreshSequence; const data = await request('/api/state'); if (sequence !== refreshSequence) return; state.data = data; if (!state.mealDate) state.mealDate = state.data.today; if (!state.aiStyle) state.aiStyle = state.data.assistant_style || 'standard'; if (renderPage) render(); }
 function dirtyForms() { return [...document.querySelectorAll('#app form[data-dirty="true"], dialog[open] form[data-dirty="true"]')]; }
 function confirmDiscard(forms, callback) {
   if (leaveModal.open) return;
@@ -265,6 +267,9 @@ function render() {
 function homeView() {
   const groups = observationGroups(), group = groups[0] || [], latest = group[0];
   const reminders = records('reminder').filter(record => !record.data.done).sort((first, second) => first.date.localeCompare(second.date));
+  const weekEnd = addDays(state.data.today, 7);
+  const expiringMeds = records('medication').filter(record => record.data.status === 'active' && record.data.end_date && record.data.end_date <= weekEnd);
+  const dueLabel = day => day < state.data.today ? ' · 已到期' : day === state.data.today ? ' · 今日到期' : day <= weekEnd ? ' · 近 7 日' : '';
   const waiting = records().filter(record => record.verification === 'pending' && record.kind !== 'reminder');
   const recent = records().filter(record => record.kind !== 'observation' && record.kind !== 'reminder').slice(0, 4);
   const date = new Date(state.data.today + 'T12:00:00').toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
@@ -276,7 +281,7 @@ function homeView() {
   return `${header(state.data.profile.name ? `你好，${escape(state.data.profile.name)}` : '我的健康档案', `${date} · 就诊、检查与随访记录。`, button('上传资料', 'upload', '', 'secondary', 'upload') + button('手动记录', 'add', '', 'primary', 'plus'))}
     ${hero}
     <section class="stat-strip" aria-label="档案概况">${[[records('visit').length, '次就诊记录', 'timeline'], [records('observation').length, '条检验指标', 'trends'], [state.data.documents.length, '份报告原件', 'documents'], [waiting.length, '条等待核对', 'timeline']].map(([count, title, route]) => `<a href="#${route}"><strong>${count}<small>${title}</small></strong>${icon(route === 'documents' ? 'folder' : route === 'trends' ? 'chart' : 'file')}</a>`).join('')}</section>
-    <div class="dashboard-grid"><section class="panel chart-panel"><div class="panel-heading"><div><h2>最近检验指标</h2><p>${latest ? escape(latest.title) : '录入检验指标后会显示变化趋势'}</p></div><a href="#trends" class="text-link">全部指标 ${icon('arrow')}</a></div>${latest ? `<div class="chart-metric"><strong>${valueText(latest)}</strong>${badge(...flag(latest))}<span>最近记录 ${fmtDate(latest.date)}</span></div>` : ''}${chart(group)}<div class="panel-footnote">${icon('file')} 只连接同单位、同机构/方法的已核对精确值；不作为诊断依据。</div></section><section class="panel reminder-panel"><div class="panel-heading"><h2>随访与待办</h2>${badge(String(reminders.length), 'sage')}</div>${reminders.length ? `<div class="reminder-list">${reminders.slice(0, 4).map(record => `<div class="reminder-item"><button class="round-check" data-action="complete" data-id="${record.id}" aria-label="完成：${escape(record.title)}">${icon('check')}</button><div><button class="plain-title" data-action="detail" data-id="${record.id}">${escape(record.title)}</button><span class="${record.date < state.data.today ? 'warning-text' : ''}">${fmtDate(record.date)}${record.date < state.data.today ? ' · 已到期' : ''}</span></div></div>`).join('')}</div>` : '<p class="soft-empty">还没有待办，需要复查或拿药时可以添加随访提醒。</p>'}${button('添加随访', 'add', 'data-kind="reminder"', 'quiet wide', 'plus')}<div class="reminder-note">提醒仅在打开本应用时显示，不会后台推送。</div></section></div>
+    <div class="dashboard-grid"><section class="panel chart-panel"><div class="panel-heading"><div><h2>最近检验指标</h2><p>${latest ? escape(latest.title) : '录入检验指标后会显示变化趋势'}</p></div><a href="#trends" class="text-link">全部指标 ${icon('arrow')}</a></div>${latest ? `<div class="chart-metric"><strong>${valueText(latest)}</strong>${badge(...flag(latest))}<span>最近记录 ${fmtDate(latest.date)}</span></div>` : ''}${chart(group)}<div class="panel-footnote">${icon('file')} 只连接同单位、同机构/方法的已核对精确值；不作为诊断依据。</div></section><section class="panel reminder-panel"><div class="panel-heading"><h2>随访与待办</h2>${badge(String(reminders.length), 'sage')}</div>${reminders.length ? `<div class="reminder-list">${reminders.slice(0, 4).map(record => `<div class="reminder-item"><button class="round-check" data-action="complete" data-id="${record.id}" aria-label="完成：${escape(record.title)}">${icon('check')}</button><div><button class="plain-title" data-action="detail" data-id="${record.id}">${escape(record.title)}</button><span class="${record.date <= state.data.today ? 'warning-text' : ''}">${fmtDate(record.date)}${dueLabel(record.date)}</span></div></div>`).join('')}</div>` : '<p class="soft-empty">还没有待办，需要复查或拿药时可以添加随访提醒。</p>'}${expiringMeds.length ? `<a class="med-expiry-note" href="#care?tab=medication">${icon('pill')}<span>有 ${expiringMeds.length} 条在用药已到或临近结束日期，可核对状态</span></a>` : ''}${button('添加随访', 'add', 'data-kind="reminder"', 'quiet wide', 'plus')}<div class="reminder-note">提醒仅在打开本应用时显示，不会后台推送。</div></section></div>
     <div class="dashboard-grid bottom-grid"><section class="panel"><div class="panel-heading"><h2>最近记录</h2><a href="#timeline" class="text-link">查看全部 ${icon('arrow')}</a></div>${recent.length ? recent.map(compactRecord).join('') : empty('还没有记录', '添加一次就诊或一条症状记录，之后可以按日期查找。', button('手动记录', 'add', '', 'primary', 'plus'))}</section><section class="panel daily-card"><div class="panel-heading"><h2>饮食与活动</h2>${icon('bowl')}</div><div class="daily-illustration">${foodArt('green')}</div><p>记录吃了什么，查看同一天的步数、睡眠和心率。</p><a class="button secondary wide" href="#wearables">打开日常手记 ${icon('arrow')}</a><small>设备数据需要先从 Apple 健康导入</small></section></div>`;
 }
 function compactRecord(record) { return `<button class="compact-record" data-action="detail" data-id="${record.id}"><span class="record-symbol ${record.kind}">${icon(record.kind === 'symptom' ? 'heart' : 'file')}</span><span class="compact-copy"><strong>${escape(record.title)}</strong><small>${escape(record.department || names[record.kind])}${record.topic ? ' · ' + escape(record.topic) : ''}</small></span><span class="compact-date">${fmtDate(record.date, true)}${pending(record)}</span></button>`; }
@@ -440,11 +445,13 @@ function analysisList() {
 function analysisResult(item) {
   if (!item) return `<div class="analysis-empty"><span class="analysis-placeholder-icon">${icon(state.aiTask === 'breakfast' ? 'bowl' : state.aiTask === 'document' ? 'file' : 'spark')}</span><h2>分析结果会显示在这里</h2><p>${state.aiTask === 'breakfast' ? '添加用餐照片或描述，再预览发送内容。' : state.aiTask === 'document' ? '选择一份报告，或粘贴需要整理的文字。' : '输入问题，可按需附上相关资料。'}<br>模型结果仅保存为草稿，不会改动正式记录。</p><div class="process-line"><span>选择资料</span><span>确认发送</span><span>核对草稿</span></div></div>`;
   const result = item.result;
+  const checks = item.safety_checks || { warnings: [], unmatched_excerpts: [] };
+  const checkBox = checks.warnings?.length ? `<div class="alert warning draft-rubric-alert" role="alert">${icon('warning')}<div><strong>本机规则核查提醒</strong><ul>${checks.warnings.map(entry => `<li>${escape(entry.message)}</li>`).join('')}</ul></div></div>` : '';
   const list = (title, items) => items?.length ? `<section class="analysis-section"><h3>${title}</h3><ul>${items.map(text => `<li>${escape(text)}</li>`).join('')}</ul></section>` : '';
-  return `<article class="analysis-result"><div class="panel-heading"><div><span class="badge amber">AI 草稿 · 未经医学核验</span><h2>${taskName(item.task)}</h2></div>${button('删除草稿', 'delete-analysis', `data-id="${item.id}"`, 'quiet small danger-text')}</div><p class="analysis-summary preserve-lines">${escape(result.summary)}</p>
+  return `<article class="analysis-result"><div class="panel-heading"><div><span class="badge amber">AI 草稿 · 未经医学核验</span><h2>${taskName(item.task)}</h2></div>${button('删除草稿', 'delete-analysis', `data-id="${item.id}"`, 'quiet small danger-text')}</div>${checkBox}<p class="analysis-summary preserve-lines">${escape(result.summary)}</p>
     ${result.foods ? `<section class="analysis-section"><h3>可能识别到的食物</h3>${result.foods.length ? result.foods.map(food => `<div class="food-observation"><span>${icon('bowl')}<strong>${escape(food.name)}</strong><small>${escape(food.portion)}</small></span>${badge({ low: '待确认', medium: '中等把握', high: '较高把握' }[food.confidence])}</div>`).join('') : '<p>未识别出可确认的食物。请补充描述或更清晰的照片。</p>'}</section>` : ''}
     ${list('可以考虑的小调整', result.suggestions)}${list('这些还不能确定', result.uncertainties)}${list('再补充一点信息', result.questions)}
-    ${item.task === 'document' ? `<section class="analysis-section"><h3>建议归入的科室</h3>${result.departments.map(link => `<p><strong>${escape(link.name)}</strong>：${escape(link.evidence)}</p>`).join('') || '<p>没有明确依据，保持待分类。</p>'}${item.document_id ? button('核对科室关联', 'ai-route', `data-id="${item.id}"`, 'secondary', 'folder') : ''}</section><section class="analysis-section"><h3>原文摘录候选</h3><p class="muted">不是已确认事实。逐条对照原件，再手动录入；不会自动生成诊断、数值或用药。</p>${result.excerpts.map((entry, index) => `<div class="excerpt"><strong>${escape(entry.title)}</strong><blockquote>${escape(entry.quote)}</blockquote><small>${escape(entry.location)} · ${escape(entry.department)} · 位置与摘录都需核对</small>${button('核对并录入', 'review-excerpt', `data-id="${item.id}" data-index="${index}"`, 'quiet small', 'plus')}</div>`).join('')}</section>` : ''}
+    ${item.task === 'document' ? `<section class="analysis-section"><h3>建议归入的科室</h3>${result.departments.map(link => `<p><strong>${escape(link.name)}</strong>：${escape(link.evidence)}</p>`).join('') || '<p>没有明确依据，保持待分类。</p>'}${item.document_id ? button('核对科室关联', 'ai-route', `data-id="${item.id}"`, 'secondary', 'folder') : ''}</section><section class="analysis-section"><h3>原文摘录候选</h3><p class="muted">不是已确认事实。逐条对照原件，再手动录入；不会自动生成诊断、数值或用药。</p>${result.excerpts.map((entry, index) => `<div class="excerpt"><div class="excerpt-head"><strong>${escape(entry.title)}</strong>${(checks.unmatched_excerpts || []).includes(index) ? badge('原文未精确匹配', 'amber') : ''}</div><blockquote>${escape(entry.quote)}</blockquote><small>${escape(entry.location)} · ${escape(entry.department)} · 位置与摘录都需核对</small>${button('核对并录入', 'review-excerpt', `data-id="${item.id}" data-index="${index}"`, 'quiet small', 'plus')}</div>`).join('')}</section>` : ''}
     ${item.task === 'breakfast' ? `<section class="intake-result"><h3>实际吃了什么，由你确认</h3><p>${item.intake.note ? escape(item.intake.date + ' · ' + item.intake.note) : '模型猜测不会自动变成饮食事实。核对食物、份量和实际日期后，单独留下自己的记录。'}</p>${button(item.intake.note ? '编辑实际饮食' : '记录实际饮食', 'actual-intake', `data-id="${item.id}"`, 'primary', 'check')}</section>` : ''}
     <details class="provenance"><summary>查看发送依据与模型信息</summary><p>${escape(item.provenance.provider)} · ${escape(item.provenance.model)}</p><p class="data-path">${escape(item.provenance.endpoint)}</p><p>原件：${escape(item.provenance.source?.filename || '未附原件，仅文字')}。${item.provenance.source ? 'SHA-256 ' + escape(item.provenance.source.sha256) : ''}</p><pre>${escape(item.provenance.submitted_text)}</pre></details>
     <p class="page-note">照片不能确认过敏原、油盐糖或准确营养量。建议不是处方，医疗问题请结合医生评估。</p></article>`;
@@ -463,6 +470,7 @@ function assistantView() {
       <form id="cloud-analysis-form"><label class="field"><span>${state.aiTask === 'breakfast' ? '描述你的这一餐' : '问题或补充说明'}</span><textarea name="text" rows="5" maxlength="12000" placeholder="${placeholders[state.aiTask]}">${escape(state.aiText)}</textarea></label>
       <div class="attachment-picker">${icon(state.aiTask === 'breakfast' ? 'bowl' : 'file')}<div><strong>${selected ? escape(selected.filename) : state.aiTask === 'breakfast' ? '加一张早餐照片' : '添加报告照片或原件'}</strong><small>先保存本机，不会自动发送到服务商</small></div>${button('选择文件', 'ai-upload', '', 'secondary small')}</div>
       ${selectField('或使用本地已有资料', 'document_id', state.aiDocument, [['', '不附文件，仅发送文字'], ...state.data.documents.map(doc => [doc.id, doc.filename])])}
+      ${selectField('回答风格', 'style', state.aiStyle || state.data.assistant_style || 'standard', [['standard', '标准整理'], ['concise', '简洁要点'], ['doctor_prep', '复诊提问优先']], 'id="ai-style"')}
       <div class="consent-options"><label class="check-label"><input type="checkbox" name="include_profile" ${state.aiProfile ? 'checked' : ''}>附上我的饮食约束（过敏、偏好、医嘱及适用限制；不含姓名或联系方式）</label><label class="check-label"><input type="checkbox" name="include_records" ${state.aiRecords ? 'checked' : ''}>附上相关档案摘录（最多 12 条，可能包含就诊等敏感信息）</label></div>
       <p class="form-message" role="alert">${escape(state.aiError)}</p><button type="submit" class="button primary wide" ${!config.has_key || state.aiBusy ? 'disabled' : ''}>${icon('spark')}${state.aiBusy ? '正在分析，请勿重复发送…' : '预览并确认发送'}</button><p class="send-footnote">下一步将展示接收方与具体内容。可能收费，默认不发送你的完整病史。</p></form></section>${analysisList()}</div>
       <section class="panel analysis-canvas" aria-live="polite">${state.aiBusy ? `<div class="analysis-empty"><span class="loading-dot"></span><h2>模型正在阅读本次授权内容</h2><p>不自动重试、不执行模型指令。可以切换页面，结果完成后保存在本地。</p>${state.aiActiveEngine === 'codex' ? button('取消本次 Codex 分析', 'codex-cancel') + '<p>最长等待 150 秒；取消不能撤回外发内容或额度。</p>' : ''}</div>` : analysisResult(item)}</section></div><div class="safety-note">${icon('warning')}<p>${escape(state.data.safety)}</p></div>`;
@@ -546,11 +554,15 @@ function routeModal(doc, proposed = null) {
   openModal('核对科室关联', `<form id="routing-form" data-id="${doc.id}" data-version="${doc.routing_version || 1}" data-method="${proposed ? 'ai-reviewed' : 'manual'}"><div class="modal-body"><p><strong>${escape(doc.filename)}</strong></p><p class="muted">最多关联 12 个科室。只是资料归属，不会新增诊断。取消全部勾选会保留为未分科资料。</p>${links.map(item => `<p class="routing-evidence"><strong>${escape(item.name)}</strong>：${escape(item.evidence)}</p>`).join('')}<div class="department-checks">${(state.data.departments || []).map(item => `<label class="check-label"><input type="checkbox" name="departments" value="${escape(item.name)}" ${links.some(link => link.name === item.name) ? 'checked' : ''}>${escape(item.name)}</label>`).join('')}</div><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消', 'close-modal')}<button type="submit" class="button primary">确认科室关联</button></div></form>`, 'record-modal');
 }
 async function previewCloud(form, data) {
-  state.aiText = String(data.get('text') || ''); state.aiDocument = String(data.get('document_id') || ''); state.aiProfile = data.has('include_profile'); state.aiRecords = data.has('include_records');
+  state.aiText = String(data.get('text') || ''); state.aiDocument = String(data.get('document_id') || ''); state.aiProfile = data.has('include_profile'); state.aiRecords = data.has('include_records'); state.aiStyle = String(data.get('style') || state.aiStyle || state.data.assistant_style || 'standard');
   const engine = state.aiEngine, task = state.aiTask;
-  const prepared = await request((engine === 'codex' ? '/api/codex' : '/api/ai') + '/prepare', { method: 'POST', json: { task, text: state.aiText, document_id: state.aiDocument, include_profile: state.aiProfile, include_records: state.aiRecords } });
+  const payload = { task, text: state.aiText, document_id: state.aiDocument, include_profile: state.aiProfile, include_records: state.aiRecords, style: state.aiStyle };
+  const prepared = await request((engine === 'codex' ? '/api/codex' : '/api/ai') + '/prepare', { method: 'POST', json: payload });
   if (!form.isConnected || state.route !== 'assistant' || state.aiEngine !== engine || state.aiTask !== task) return;
-  openModal('确认本次发送给模型的内容', `<form id="cloud-consent-form" data-engine="${engine}" data-task="${task}" data-approval="${escape(prepared.approval_id)}"><div class="modal-body"><div class="alert warning">${icon('warning')}<div>${escape(prepared.notice)}</div></div><dl class="privacy-list"><div><dt>接收方</dt><dd class="data-path">${escape(prepared.endpoint)}</dd></div><div><dt>模型</dt><dd>${escape(prepared.model)}</dd></div><div><dt>原始附件</dt><dd>${prepared.source ? escape(prepared.source.filename) + ' · ' + (prepared.source.size / 1024).toFixed(1) + ' KB · 将原样发送' : '无'}</dd></div></dl><h3>将发送的文字</h3><pre class="consent-preview">${escape(prepared.text)}</pre><details class="provenance"><summary>系统提示词</summary><pre>${escape(prepared.system_prompt)}</pre></details><label class="check-label acknowledgment"><input type="checkbox" required name="consent">我确认上述接收方和发送内容，已自行处理隐私信息，并理解可能产生费用或消耗账号额度</label><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消，不发送', 'close-modal')}<button type="submit" class="button primary">确认发送并分析</button></div></form>`, 'record-modal');
+  state.consentPayload = { engine, payload };
+  const selectedSet = new Set(prepared.selected_record_ids || []);
+  const recordPicker = prepared.candidate_records?.length ? `<div class="consent-records"><div class="consent-records-head"><strong>本次附带的档案条（<span id="consent-record-count">${selectedSet.size}</span>/${prepared.candidate_records.length}）</strong><small>取消勾选可剔除不相关或敏感条目，下方预览会同步更新</small></div>${prepared.candidate_records.map(item => `<label class="check-label"><input type="checkbox" name="consent_record" value="${escape(item.id)}" ${selectedSet.has(item.id) ? 'checked' : ''}><span>${escape(item.date)} · ${escape(names[item.kind] || item.kind)} · <strong>${escape(item.title)}</strong>（${item.verification === 'verified' ? '已核对' : '待核对'}）</span></label>`).join('')}</div>` : '';
+  openModal('确认本次发送给模型的内容', `<form id="cloud-consent-form" data-engine="${engine}" data-task="${task}" data-approval="${escape(prepared.approval_id)}"><div class="modal-body"><div class="alert warning">${icon('warning')}<div>${escape(prepared.notice)}</div></div><dl class="privacy-list"><div><dt>接收方</dt><dd class="data-path">${escape(prepared.endpoint)}</dd></div><div><dt>模型</dt><dd>${escape(prepared.model)}</dd></div><div><dt>原始附件</dt><dd>${prepared.source ? escape(prepared.source.filename) + ' · ' + (prepared.source.size / 1024).toFixed(1) + ' KB · 将原样发送' : '无'}</dd></div></dl>${recordPicker}<h3>将发送的文字</h3><pre class="consent-preview">${escape(prepared.text)}</pre><details class="provenance"><summary>系统提示词</summary><pre>${escape(prepared.system_prompt)}</pre></details><label class="check-label acknowledgment"><input type="checkbox" required name="consent">我确认上述接收方和发送内容，已自行处理隐私信息，并理解可能产生费用或消耗账号额度</label><p class="form-message" role="alert"></p></div><div class="modal-footer">${button('取消，不发送', 'close-modal')}<button type="submit" class="button primary">确认发送并分析</button></div></form>`, 'record-modal');
 }
 async function runCloud(approval, engine = 'api', task = state.aiTask) {
   if (!['api', 'codex'].includes(engine)) { toast('连接类型已失效，请重新预览', true); return; }
@@ -586,7 +598,7 @@ function closeModal() {
   if (modal.querySelector('form[data-saving="true"]')) { toast('正在保存，请稍后关闭'); return false; }
   const form = modal.querySelector('form[data-dirty="true"]');
   if (form) { confirmDiscard([form], closeModal); return false; }
-  modal.close(); state.confirmation = null; state.failedImports = []; state.previewSeq++; revokePreviewURLs();
+  modal.close(); state.confirmation = null; state.failedImports = []; state.previewSeq++; state.consentSeq++; state.consentPayload = null; revokePreviewURLs();
   return true;
 }
 function openModal(title, content, className = '') { if (state.importBusy || modal.open && (modal.querySelector('form[data-saving="true"]') || modal.querySelector('form[data-dirty="true"]'))) { toast('请先保存或关闭当前对话框'); return false; } state.previewSeq++; revokePreviewURLs(); if (modal.open) { modal.close(); state.confirmation = null; } modal.className = className; modal.innerHTML = `<div class="modal-heading"><h2 id="modal-title">${title}</h2><button class="icon-button" data-action="close-modal" aria-label="关闭对话框">${icon('close')}</button></div>${content}`; modal.showModal(); return true; }
@@ -890,6 +902,46 @@ document.addEventListener('change', async event => {
     state.aiDocument = target.value;
     render();
   }
+  if (target.id === 'ai-style' && target.closest('#cloud-analysis-form')) {
+    state.aiStyle = target.value;
+    try { const saved = await request('/api/assistant/prefs', { method: 'PUT', json: { style: target.value } }); if (state.data) state.data.assistant_style = saved.style; }
+    catch (error) { toast(error.message, true); }
+  }
+  if (target.name === 'consent_record' && target.closest('#cloud-consent-form')) {
+    const form = target.closest('#cloud-consent-form');
+    if (!state.consentPayload || form.dataset.saving === 'true') return;
+    const sequence = ++state.consentSeq;
+    const checks = [...form.querySelectorAll('input[name="consent_record"]')];
+    const submitButton = form.querySelector('button[type="submit"]');
+    const confirmBox = form.querySelector('input[name="consent"]');
+    const message = form.querySelector('.form-message');
+    const recordIds = checks.filter(box => box.checked).map(box => box.value);
+    checks.forEach(box => { box.disabled = true; });
+    if (submitButton) submitButton.disabled = true;
+    if (confirmBox) confirmBox.checked = false;
+    if (message) message.textContent = '正在更新预览内容…';
+    try {
+      const { engine, payload } = state.consentPayload;
+      const updated = await request((engine === 'codex' ? '/api/codex' : '/api/ai') + '/prepare', { method: 'POST', json: { ...payload, record_ids: recordIds, replace_approval_id: form.dataset.approval } });
+      if (sequence !== state.consentSeq || !form.isConnected) return;
+      form.dataset.approval = updated.approval_id;
+      const preview = form.querySelector('.consent-preview');
+      if (preview) preview.textContent = updated.text;
+      const count = form.querySelector('#consent-record-count');
+      if (count) count.textContent = String((updated.selected_record_ids || []).length);
+      if (message) message.textContent = '';
+    } catch (error) {
+      if (sequence === state.consentSeq && form.isConnected) {
+        target.checked = !target.checked;
+        if (message) message.textContent = error.message;
+      }
+    } finally {
+      if (sequence === state.consentSeq && form.isConnected) {
+        checks.forEach(box => { box.disabled = false; });
+        if (submitButton) submitButton.disabled = false;
+      }
+    }
+  }
   if (target.name === 'document_id' && target.closest('#record-form')) {
     loadReferencePreview(target.value);
   }
@@ -938,7 +990,7 @@ document.addEventListener('drop', async event => { const zone = event.target.clo
 window.addEventListener('hashchange', () => { const destination = location.hash; if (!canLeave(() => navigate(destination))) { history.replaceState(null, '', state.locationHash || '#home'); return; } if (modal.open) modal.close(); render(); window.scrollTo(0, 0); document.querySelector('#main-content')?.focus({ preventScroll: true }); });
 window.addEventListener('beforeunload', event => { if (dirtyForms().length || document.querySelector('#app form[data-saving="true"], dialog[open] form[data-saving="true"]') || state.aiBusy || state.importBusy || (typeof WearableUI !== 'undefined' && WearableUI.hasQuickDraft?.())) { event.preventDefault(); event.returnValue = ''; } });
 modal.addEventListener('cancel', event => { event.preventDefault(); closeModal(); });
-modal.addEventListener('close', () => { if (!modal.open) { state.previewSeq++; revokePreviewURLs(); } });
+modal.addEventListener('close', () => { if (!modal.open) { state.previewSeq++; state.consentSeq++; state.consentPayload = null; revokePreviewURLs(); } });
 modal.addEventListener('click', event => { if (event.target === modal) { const bounds = modal.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeModal(); } });
 document.querySelector('#leave-cancel').addEventListener('click', () => { leaveModal.close(); state.leaveCallback = null; });
 document.querySelector('#leave-confirm').addEventListener('click', () => { const callback = state.leaveCallback; state.leaveCallback = null; leaveModal.close(); if (callback) callback(); });

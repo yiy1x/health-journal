@@ -383,6 +383,18 @@ dialog.split-modal { width: min(1080px, calc(100vw - 32px)); }
   #daily-food-form .modal-footer { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important; } }
+.med-expiry-note { display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 9px 11px; border-radius: 9px; border: 1px solid #eadcc2; background: #fbf7ee; color: #7a5620; font-size: 12px; line-height: 1.5; }
+.med-expiry-note:hover { background: #f5eddc; }
+.med-expiry-note svg { width: 15px; height: 15px; flex-shrink: 0; }
+.consent-records { margin: 12px 0; padding: 11px 13px; border: 1px solid var(--line); border-radius: 10px; background: #f9fbfa; display: grid; gap: 6px; }
+.consent-records-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; margin-bottom: 2px; }
+.consent-records-head strong { font-size: 13px; color: var(--ink); }
+.consent-records-head small { font-size: 11px; color: var(--muted); }
+.consent-records .check-label { font-size: 12px; margin: 0; }
+.draft-rubric-alert { margin: 0 0 14px; }
+.draft-rubric-alert ul { margin: 6px 0 0; padding-left: 18px; }
+.draft-rubric-alert li { margin: 2px 0; font-size: 12px; }
+.excerpt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 @media (max-width: 380px) { .daily-trend-filters { grid-template-columns: minmax(0, 1fr); } }
 @media print { .daily-panel-tabs, .daily-storage-footer { display: none !important; } .daily-layout [data-daily-section] { display: block !important; } }
 @media print { .section-subtabs, .daily-page-heading .button, .daily-calendar, .daily-entry-actions, .daily-trend-filters, .daily-management, .daily-meal-empty, .daily-quick-form, .daily-recent-chips { display: none !important; } .daily-layout { display: block; } .daily-meal-card, .daily-activity-card { break-inside: avoid; } }

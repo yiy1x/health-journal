@@ -6,7 +6,7 @@
 
 **v1.1 新增：可选 API 大模型、餐食图文分析、报告整理草稿、55 个常见科室目录和多科关联。** 核心档案仍可完全离线使用；云端分析必须逐次确认，不等于资料自动上传。
 
-当前源码版本 **1.5.0** · MIT 许可 · 单人本地优先 · 开发预览。新增 **日常手记：按天统一 Apple 步行/休息与实际饮食，直接记一餐、关联照片、编辑和备份**，不需要先生成餐单或调用 AI。支持 Apple 健康官方 ZIP/XML 本地导入，不是 Apple ID 登录或实时 HealthKit 同步。默认仍为空白。见 [日常手记](docs/DAILY_JOURNAL.md)、[Apple 导入](docs/APPLE_HEALTH.md)、[本轮设计研究](docs/research/2026-11-25-daily-journal-ux.md) 和 [验收范围](docs/ACCEPTANCE-v1.5.0.md)。不作为唯一医疗资料副本。
+当前源码版本 **1.6.0** · MIT 许可 · 单人本地优先 · 开发预览。在 1.5 日常手记与 Apple 健康本地导入基础上，新增 **多字段档案检索与确定性指标汇总、AI 发送前逐条勾选档案最小化披露、显式回答风格偏好、本机医疗草稿安全核查，以及首页在用药到期核对提醒**；不新增页面或数据库迁移（沿用 SQLite schema v4）。默认仍为空白。见 [日常手记](docs/DAILY_JOURNAL.md)、[Apple 导入](docs/APPLE_HEALTH.md)、[变更记录](CHANGELOG.md) 和 [1.5 验收](docs/ACCEPTANCE-v1.5.0.md)。不作为唯一医疗资料副本。
 
 ![日常手记：活动与实际饮食同日查看；截图为合成验收数据](docs/screenshots/daily-journal-v1.5.jpg)
 

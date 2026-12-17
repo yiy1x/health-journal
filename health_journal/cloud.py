@@ -9,7 +9,7 @@ import threading
 import time
 import urllib.parse
 
-from .assistant import EMERGENCY, grounded_answer
+from .assistant import EMERGENCY, fact, grounded_answer, observation_summaries
 from .departments import NAMES
 from .validation import AppError, boolean, choice, date_value, identifier, strict_json_constant, text, timestamp_value, unique_json_object
 
@@ -24,6 +24,12 @@ PROVIDERS = [
 DEFAULT_CONFIG = {"provider": "openai", "base_url": PROVIDERS[0]["base_url"], "model": "", "vision": False}
 MAX_AI_FILE = 8 * 1024 * 1024
 MAX_TEXT = 60000
+STYLES = ("standard", "concise", "doctor_prep")
+STYLE_PROMPTS = {
+    "standard": "",
+    "concise": "用户明确偏好简洁要点：请使用简短分点表达，先说关键核对项，避免冗长重复。",
+    "doctor_prep": "用户明确偏好复诊提问导向：请重点整理可带到诊室向医生核实的问题清单及需要补齐的资料，不做诊断。",
+}
 
 
 def endpoint_url(base):
@@ -291,12 +297,25 @@ class CloudAI:
         user_text = text(raw.get("text", ""), "补充说明", 12000)
         include_profile = boolean(raw.get("include_profile", False), "饮食约束授权")
         include_records = boolean(raw.get("include_records", False), "档案摘录授权")
+        saved_style = self.store.setting("assistant_style") or "standard"
+        style = choice(raw.get("style", saved_style if saved_style in STYLES else "standard"), STYLES, "回答风格")
+        replace_id = text(raw.get("replace_approval_id", ""), "原授权标识", 100) if raw.get("replace_approval_id") else ""
+        requested_ids = None
+        if include_records and raw.get("record_ids") is not None:
+            if not isinstance(raw["record_ids"], list) or len(raw["record_ids"]) > 12:
+                raise AppError("所选档案条数无效，最多 12 条")
+            requested_ids = []
+            for item_id in raw["record_ids"]:
+                clean_id = identifier(item_id)
+                if clean_id not in requested_ids:
+                    requested_ids.append(clean_id)
         with self.lock:
             config = self.config()
             if not self.ready(config):
                 raise AppError("先在模型设置填写 API Key 和模型名。Key 仅驻留本次服务内存，重启后需重填", 422)
             self.pending = {key: value for key, value in self.pending.items() if value["expires"] > time.monotonic()}
-            if len(self.pending) >= 8:
+            effective_pending = len(self.pending) - (1 if replace_id and replace_id in self.pending else 0)
+            if effective_pending >= 8:
                 raise AppError("待确认请求过多，请稍后再试或清除密钥以取消待发送请求", 429)
             parts = []
             source = None
@@ -329,18 +348,40 @@ class CloudAI:
                 context["diet_constraints"]["restriction_reasons"] = restrictions(profile, [])
             else:
                 context["diet_constraints"] = "未授权提供个人限制，请勿当作无过敏或适合一般成人膳食。"
+            candidate_records = []
+            selected_record_ids = []
             if include_records:
-                answer = grounded_answer(user_text[:1000] or "整理最近记录", self.store.records())
-                context["record_excerpts"] = next(section["text"] for section in answer["sections"] if section["heading"] == "从你的档案中找到")
-                context["record_sources"] = answer["sources"]
+                all_records = self.store.records()
+                records_by_id = {record["id"]: record for record in all_records}
+                answer = grounded_answer(user_text[:1000] or "整理最近记录", all_records)
+                candidate_records = answer["sources"]
+                if requested_ids is not None:
+                    if any(record_id not in records_by_id for record_id in requested_ids):
+                        raise AppError("所选档案记录已变化，请重新预览", 409)
+                    selected_records = [records_by_id[record_id] for record_id in requested_ids]
+                else:
+                    selected_records = [records_by_id[item["id"]] for item in candidate_records if item["id"] in records_by_id]
+                selected_record_ids = [record["id"] for record in selected_records]
+                if selected_records:
+                    context["record_excerpts"] = "\n".join(fact(record) for record in selected_records)
+                elif requested_ids is not None:
+                    context["record_excerpts"] = "用户已取消本次附带的档案摘录。"
+                else:
+                    context["record_excerpts"] = next(section["text"] for section in answer["sections"] if section["heading"] == "从你的档案中找到")
+                context["record_sources"] = [{"id": record["id"], "title": record["title"], "date": record["date"], "kind": record["kind"], "document_id": record["document_id"], "verification": record["verification"]} for record in selected_records]
+                stats = observation_summaries(selected_records)
+                if stats:
+                    context["deterministic_stats"] = [item["text"] for item in stats]
                 context["record_retrieval_note"] = "仅按说明的前1000字符检索，最多12条，不是完整病史。"
                 if answer["urgent"]:
                     context["urgent_notice"] = EMERGENCY
             preview_text = json.dumps(context, ensure_ascii=False, indent=2)
-            system_prompt = SYSTEM + instructions(task)
+            system_prompt = SYSTEM + instructions(task) + STYLE_PROMPTS[style]
             parts.insert(0, {"type": "text", "text": preview_text})
             approval_id = secrets.token_urlsafe(24)
-            consent = {"approval_id": approval_id, "provider": config["provider"], "endpoint": self.destination(config), "model": config["model"], "task": task, "source": source, "text": preview_text, "system_prompt": system_prompt, "expires_in": 600, "notice": self.consent_notice()}
+            consent = {"approval_id": approval_id, "provider": config["provider"], "endpoint": self.destination(config), "model": config["model"], "task": task, "style": style, "source": source, "text": preview_text, "system_prompt": system_prompt, "candidate_records": candidate_records, "selected_record_ids": selected_record_ids, "expires_in": 600, "notice": self.consent_notice()}
+            if replace_id:
+                self.pending.pop(replace_id, None)
             self.pending[approval_id] = {"expires": time.monotonic() + 600, "revision": self.revision, "config": {key: config[key] for key in DEFAULT_CONFIG}, "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": parts}], "consent": consent}
             return consent
 

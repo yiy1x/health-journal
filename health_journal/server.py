@@ -10,9 +10,10 @@ import urllib.parse
 
 from . import __version__
 from .assistant import EMERGENCY, grounded_answer, model_answer, ollama_request
-from .cloud import CloudAI
+from .cloud import CloudAI, STYLES
 from .codex_ai import CodexAI
 from .apple_health import MAX_UPLOAD
+from .rubrics import audit_draft
 from .wearables import Wearables, summary as wearable_summary
 from .food_journal import FoodJournal
 from .departments import CATALOG
@@ -211,7 +212,9 @@ class Handler(BaseHTTPRequestHandler):
             with store.lock:
                 profile = store.profile()
                 records = store.records()
-                snapshot = {"version": __version__, "today": datetime.date.today().isoformat(), "profile": profile, "profile_version": store.profile_version(), "records": records, "documents": store.documents(), "plans": store.plans(), "recipes": RECIPES, "allergens": ALLERGENS, "nutrition_restrictions": restrictions(profile, records), "audits": store.audits(), "model": store.setting("model"), "demo": bool(store.setting("demo")), "data_directory": str(store.directory), "nutrition_notice": NOTICE, "safety": EMERGENCY, "departments": CATALOG, "analyses": store.analyses()}
+                analyses = [{**item, "safety_checks": audit_draft(item["task"], item["result"], profile, records, item["provenance"])} for item in store.analyses()]
+                saved_style = store.setting("assistant_style") or "standard"
+                snapshot = {"version": __version__, "today": datetime.date.today().isoformat(), "profile": profile, "profile_version": store.profile_version(), "records": records, "documents": store.documents(), "plans": store.plans(), "recipes": RECIPES, "allergens": ALLERGENS, "nutrition_restrictions": restrictions(profile, records), "audits": store.audits(), "model": store.setting("model"), "assistant_style": saved_style if saved_style in STYLES else "standard", "demo": bool(store.setting("demo")), "data_directory": str(store.directory), "nutrition_notice": NOTICE, "safety": EMERGENCY, "departments": CATALOG, "analyses": analyses}
                 with store.connection() as database:
                     snapshot["wearables"] = wearable_summary(database)
             snapshot["cloud"] = self.server.cloud.config()
@@ -259,7 +262,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/codex/prepare" and method == "POST":
             self.json_response(self.server.codex.prepare(self.json_body()))
         elif path == "/api/codex/run" and method == "POST":
-            self.json_response(self.server.codex.run(self.json_body()))
+            item = self.server.codex.run(self.json_body())
+            with store.lock:
+                profile, records = store.profile(), store.records()
+            self.json_response({**item, "safety_checks": audit_draft(item["task"], item["result"], profile, records, item["provenance"])})
         elif path == "/api/codex/cancel" and method == "POST":
             self.json_response(self.server.codex.cancel(self.json_body()))
         elif len(parts) == 3 and parts[1] == "codex" and parts[2] in ("connect", "login", "refresh", "cancel-login", "logout", "disconnect") and method == "POST":
@@ -271,7 +277,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/ai/prepare" and method == "POST":
             self.json_response(self.server.cloud.prepare(self.json_body()))
         elif path == "/api/ai/run" and method == "POST":
-            self.json_response(self.server.cloud.run(self.json_body()))
+            item = self.server.cloud.run(self.json_body())
+            with store.lock:
+                profile, records = store.profile(), store.records()
+            self.json_response({**item, "safety_checks": audit_draft(item["task"], item["result"], profile, records, item["provenance"])})
         elif len(parts) == 3 and parts[1] == "analyses" and method == "PUT":
             self.json_response(store.update_intake(parts[2], self.json_body()))
         elif len(parts) == 3 and parts[1] == "analyses" and method == "DELETE":
@@ -376,6 +385,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/model" and method == "PUT":
             model = text(self.json_body().get("model", ""), "模型名称", 120)
             self.json_response({"model": store.set_setting("model", model)})
+        elif path == "/api/assistant/prefs" and method == "PUT":
+            style = choice(self.json_body().get("style"), STYLES, "回答风格")
+            self.json_response({"style": store.set_setting("assistant_style", style)})
         else:
             raise AppError("接口不存在", 404)
 

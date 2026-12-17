@@ -140,6 +140,70 @@ test('a rejected write keeps inputs editable and dirty, without claiming it was 
   assert.equal(entry.querySelector('.form-message').textContent, 'synthetic version conflict');
 });
 
+test('consent modal lets user deselect records, re-prepares frozen preview, and clears consent checkbox', async () => {
+  const app = harness();
+  app.run(`state.route='assistant'; state.aiEngine='api'; state.aiTask='chat';`);
+  const analysisForm = form('cloud-analysis-form', [['text', '整理最近记录'], ['document_id', ''], ['include_records', 'on'], ['style', 'concise']]);
+  const pendingPreview = app.run('previewCloud')(analysisForm, new app.context.FormData(analysisForm));
+  assert.equal(app.requests[0].url, '/api/ai/prepare');
+  app.requests[0].resolve({
+    approval_id: 'approval-1', endpoint: 'https://api.example.com/v1/chat/completions', model: 'synthetic',
+    notice: 'synthetic notice', text: '{"record_excerpts":"A\\nB"}', system_prompt: 'sys',
+    candidate_records: [
+      { id: 'rec-1', title: '空腹血糖', date: '2026-11-10', kind: 'observation', verification: 'verified' },
+      { id: 'rec-2', title: '私密记录', date: '2026-11-11', kind: 'visit', verification: 'pending' },
+    ],
+    selected_record_ids: ['rec-1', 'rec-2'],
+  });
+  await pendingPreview;
+  assert.ok(app.modal.innerHTML.includes('name="consent_record"'));
+  assert.ok(app.modal.innerHTML.includes('私密记录'));
+
+  const check1 = { name: 'consent_record', value: 'rec-1', checked: true, disabled: false };
+  const check2 = { name: 'consent_record', value: 'rec-2', checked: false, disabled: false };
+  const confirmBox = { checked: true };
+  const submitButton = { disabled: false };
+  const previewEl = { textContent: '{"record_excerpts":"A\\nB"}' };
+  const countEl = { textContent: '2' };
+  const messageEl = { textContent: '' };
+  const consentForm = {
+    id: 'cloud-consent-form', isConnected: true, dataset: { approval: 'approval-1' },
+    querySelectorAll: () => [check1, check2],
+    querySelector: selector => ({
+      'button[type="submit"]': submitButton,
+      'input[name="consent"]': confirmBox,
+      '.consent-preview': previewEl,
+      '#consent-record-count': countEl,
+      '.form-message': messageEl,
+    })[selector] || null,
+  };
+  check2.closest = selector => selector === '#cloud-consent-form' ? consentForm : null;
+  const pendingRefine = app.listeners.change[0]({ target: check2 });
+  assert.equal(confirmBox.checked, false);
+  assert.equal(submitButton.disabled, true);
+  const refineBody = JSON.parse(app.requests[1].options.body);
+  assert.deepEqual(refineBody.record_ids, ['rec-1']);
+  assert.equal(refineBody.replace_approval_id, 'approval-1');
+  app.requests[1].resolve({ approval_id: 'approval-2', text: '{"record_excerpts":"A"}', selected_record_ids: ['rec-1'] });
+  await pendingRefine;
+  assert.equal(consentForm.dataset.approval, 'approval-2');
+  assert.equal(previewEl.textContent, '{"record_excerpts":"A"}');
+  assert.equal(countEl.textContent, '1');
+  assert.equal(submitButton.disabled, false);
+});
+
+test('changing assistant style persists explicit preference via /api/assistant/prefs', async () => {
+  const app = harness();
+  const select = { id: 'ai-style', value: 'doctor_prep', closest: selector => selector === '#cloud-analysis-form' ? {} : null };
+  const pending = app.listeners.change[0]({ target: select });
+  assert.equal(app.requests[0].url, '/api/assistant/prefs');
+  assert.equal(JSON.parse(app.requests[0].options.body).style, 'doctor_prep');
+  app.requests[0].resolve({ style: 'doctor_prep' });
+  await pending;
+  assert.equal(app.run('state.aiStyle'), 'doctor_prep');
+  assert.equal(app.run('state.data.assistant_style'), 'doctor_prep');
+});
+
 test('daily top navigation includes review subroute and preserves the selected date', () => {
   const app = harness({ configure() {}, state: { day: '2026-10-05' }, requestedTab: () => 'review', view: () => '<h1>近期回顾</h1>' });
   const html = app.run('views.wearables()');

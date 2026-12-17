@@ -286,3 +286,36 @@ test('merged document cards retain safe actions and do not render each original 
     assert.ok(html.includes('未分科，可稍后整理'));
   } finally { run(`state.data.documents=${original}`); }
 });
+
+test('home reminders show due tiers and expiring active medication notice without clutter when absent', () => {
+  const originalRecords = run('JSON.stringify(state.data.records)');
+  const originalToday = run('JSON.stringify(state.data.today)');
+  try {
+    run(`state.data.today='2026-11-13'; state.data.records=[
+      { id: 'r1', kind: 'reminder', title: '今天复查', date: '2026-11-13', department: '', topic: '', verification: 'verified', data: { done: false, category: 'followup' } },
+      { id: 'r2', kind: 'reminder', title: '五天后抽血', date: '2026-11-18', department: '', topic: '', verification: 'verified', data: { done: false, category: 'check' } },
+      { id: 'm1', kind: 'medication', title: '合成降压药', date: '2026-10-01', department: '', topic: '', verification: 'verified', data: { status: 'active', dose: '5mg', frequency: '每日一次', start_date: '2026-10-01', end_date: '2026-11-15', prescriber: '合成医院' } }
+    ]`);
+    const html = run('homeView()');
+    assert.ok(html.includes('今日到期'));
+    assert.ok(html.includes('近 7 日'));
+    assert.ok(html.includes('med-expiry-note'));
+    assert.ok(html.includes('1 条在用药已到或临近结束日期'));
+    run('state.data.records=[]');
+    assert.ok(!run('homeView()').includes('med-expiry-note'));
+  } finally {
+    run(`state.data.records=${originalRecords}; state.data.today=${originalToday}`);
+  }
+});
+
+test('analysisResult renders deterministic safety rubric warnings and unmatched excerpt badge', () => {
+  const html = run(`analysisResult({
+    id: 'a1', task: 'document', document_id: null, intake: {}, created_at: '2026-11-13T08:00:00Z',
+    result: { summary: '合成摘要', suggestions: [], uncertainties: [], questions: [], departments: [], excerpts: [{ title: '血糖', quote: '编造内容', location: '第1行', department: '内分泌科' }] },
+    provenance: { provider: 'openai', model: 'synthetic', endpoint: 'offline', source: null, submitted_text: '{}' },
+    safety_checks: { warnings: [{ code: 'excerpt_unmatched', message: '有 1 条摘录未在本地文本原件中精确逐字匹配' }], unmatched_excerpts: [0] },
+  })`);
+  assert.ok(html.includes('本机规则核查提醒'));
+  assert.ok(html.includes('有 1 条摘录未在本地文本原件中精确逐字匹配'));
+  assert.ok(html.includes('原文未精确匹配'));
+});
