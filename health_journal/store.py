@@ -184,6 +184,8 @@ class Store:
                     raise AppError("记录不存在", 404)
                 if type(raw.get("version")) is not int or raw["version"] != old["version"]:
                     raise AppError("记录已在其他窗口修改，请重新打开后再保存", 409)
+                if old["version"] >= 1000000000:
+                    raise AppError("记录版本已达上限，请保留原记录并联系维护者", 409)
                 item.update(id=record_id, version=old["version"] + 1, created_at=old["created_at"], updated_at=now)
                 fields = [key for key in item if key != "id"]
                 database.execute("UPDATE records SET " + ",".join(key + "=?" for key in fields) + " WHERE id=?", [encode(item[key]) if key == "data" else item[key] for key in fields] + [record_id])
@@ -230,6 +232,8 @@ class Store:
                 raise AppError("原件不存在", 404)
             if type(raw.get("version")) is not int or raw["version"] != current["version"]:
                 raise AppError("科室关联已修改，请刷新后重新核对", 409)
+            if current["version"] >= 1000000000:
+                raise AppError("科室关联版本已达上限，请保留原件并联系维护者", 409)
             routing["status"] = "confirmed"
             routing["method"] = "manual" if raw.get("method") != "ai-reviewed" else "ai-reviewed"
             database.execute("UPDATE document_routes SET data=?,version=version+1 WHERE document_id=?", (encode(routing), document_id))
@@ -387,6 +391,8 @@ class Store:
                 raise AppError("只有饮食分析可关联实际饮食")
             if type(raw.get("version")) is not int or row["version"] != raw["version"]:
                 raise AppError("饮食记录已修改，请刷新", 409)
+            if row["version"] >= 1000000000:
+                raise AppError("饮食备注版本已达上限，请保留原记录并联系维护者", 409)
             database.execute("UPDATE analyses SET intake=?,version=version+1 WHERE id=?", (encode(intake), analysis_id))
             self.audit(database, "update", "food_intake", analysis_id)
         return intake

@@ -27,6 +27,30 @@ class AuditRegressions(unittest.TestCase):
         self.assertEqual(self.store.documents()[0]["filename"], "first.txt")
         self.assertEqual(len(list(self.store.files.iterdir())), 1)
 
+    def test_version_limits_cannot_make_saved_records_unrestorable(self):
+        document = self.store.add_document("synthetic.txt", b"synthetic original")
+        record = self.store.save_record({"kind": "symptom", "date": "2026-01-01", "title": "synthetic symptom", "data": {}})
+        analysis = self.store.save_analysis("breakfast", FOOD, {"provider": "synthetic", "endpoint": "offline", "model": "synthetic", "source": None, "submitted_text": "synthetic"})
+        with self.store.connection() as database:
+            for table in ("records", "document_routes", "analyses"):
+                database.execute("UPDATE " + table + " SET version=1000000000")
+        record["version"] = 1000000000
+        operations = (
+            lambda: self.store.save_record(record, record["id"]),
+            lambda: self.store.route_document(document["id"], {"version": 1000000000, "links": [], "status": "confirmed", "method": "manual"}),
+            lambda: self.store.update_intake(analysis["id"], {"version": 1000000000, "date": "2026-01-01", "meal": "breakfast", "note": "synthetic"}),
+        )
+        for index, operation in enumerate(operations):
+            with self.subTest(operation=index):
+                with self.assertRaises(AppError) as raised:
+                    operation()
+                self.assertEqual(raised.exception.status, 409)
+        restored = Store(self.store.directory.parent / "restored")
+        restored.restore(self.store.backup())
+        self.assertEqual(restored.records()[0]["version"], 1000000000)
+        self.assertEqual(restored.documents()[0]["routing_version"], 1000000000)
+        self.assertEqual(restored.analyses()[0]["version"], 1000000000)
+
     def test_merge_checks_existing_attachments_without_nested_connections(self):
         self.store.add_document("old.txt", b"synthetic old")
         original_connection = self.store.connection

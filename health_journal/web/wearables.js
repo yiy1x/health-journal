@@ -257,7 +257,7 @@
     state.entered = true; state.day = day; load();
     if (!state.busy && !state.timer) state.timer = setTimeout(poll, 100);
   }
-  function chooseDay(day) { if (validDay(day)) safe(() => { state.query = null; if (app.navigate) app.navigate('wearables?date=' + day); else { state.day = day; load(); } }); }
+  function chooseDay(day) { if (validDay(day)) safe(() => { state.query = null; state.entered = false; if (app.navigate) app.navigate('wearables?date=' + day); else { state.day = day; load(); } }); }
   async function details(day, metric = state.query?.metric || 'steps', offset = 0, source = '') {
     const captured = state.sequence, detailSequence = ++state.detailSequence, result = await app.request('/api/wearables/details?' + new URLSearchParams({ day, metric, source, offset: String(offset) }));
     if (app.route() !== 'wearables' || captured !== state.sequence || detailSequence !== state.detailSequence) return;
@@ -266,7 +266,8 @@
   }
   function metricDetails(key) {
     const metric = state.dayData?.metrics[key]; if (!metric) return;
-    app.openModal(escape(metric.name) + ' · 记录口径', `<div class="modal-body"><p>${escape(metric.warning || '这一天尚未记录，不代表正常或为零。')}</p><p>每个指标独立选择来源；选择仅用于本次页面查看，不改变原始数据或 Apple 健康优先级。</p><form id="daily-source-form" data-metric="${key}">${app.selectField('来源', 'source', state.choices[key] || '', [['', '单来源时统计；多来源留空'], ...metric.sources.map(source => [source.source, source.source_name + ' · ' + (source.device || '未标识设备')])])}<p class="form-message" role="alert"></p><button type="submit" class="button primary">应用来源</button></form>${action('查看原始样本', 'details', `data-day="${state.day}" data-metric="${key}" ${metric.count ? '' : 'disabled'}`)}</div>`);
+    const explanation = metric.warning || (metric.count ? `当前来源有 ${metric.count} 条样本；统计值不代表医学判断。` : '这一天尚未记录，不代表正常或为零。');
+    app.openModal(escape(metric.name) + ' · 记录口径', `<div class="modal-body"><p>${escape(explanation)}</p><p>每个指标独立选择来源；选择仅用于本次页面查看，不改变原始数据或 Apple 健康优先级。</p><form id="daily-source-form" data-metric="${key}">${app.selectField('来源', 'source', state.choices[key] || '', [['', '单来源时统计；多来源留空'], ...metric.sources.map(source => [source.source, source.source_name + ' · ' + (source.device || '未标识设备')])])}<p class="form-message" role="alert"></p><button type="submit" class="button primary">应用来源</button></form>${action('查看原始样本', 'details', `data-day="${state.day}" data-metric="${key}" ${metric.count ? '' : 'disabled'}`)}</div>`);
   }
   function foodForm(kind = 'breakfast', existing = null, quickForm = null) {
     const showForm = () => {
@@ -414,7 +415,11 @@
           if (form.dataset.version) payload.version = Number(form.dataset.version);
           const saved = await app.request('/api/food', { method: form.dataset.version ? 'PUT' : 'POST', json: payload });
           if (state.quickOrigin?.dataset.id === payload.id) { resetQuickForm(state.quickOrigin); state.quickOrigin = null; }
-          committed = true; delete form.dataset.dirty; app.closeSavedModal?.(); app.toast('这一餐已保存'); state.query = null; state.day = saved.date; app.replaceDay?.(saved.date); await app.refresh(false); await load();
+          committed = true; delete form.dataset.dirty; app.closeSavedModal?.(); state.query = null;
+          const keepDay = saved.date !== state.day && Object.values(state.quickDrafts).some(value => value.trim());
+          if (!keepDay) { state.day = saved.date; app.replaceDay?.(saved.date); }
+          app.toast(keepDay ? `这一餐已保存到 ${saved.date}；其他草稿仍留在当前日期。` : '这一餐已保存');
+          await app.refresh(false); await load();
         } else if (form.id === 'daily-source-form') { state.choices[form.dataset.metric] = String(data.get('source') || ''); delete form.dataset.dirty; app.closeSavedModal?.(); await load(); }
         else if (form.id === 'wearable-filter-form') { const query = Object.fromEntries(data); if (query.metric !== state.query?.metric) query.source = ''; if (!await load(query)) throw new Error(state.error || '查询已被更新，请重试'); }
         else { if (!state.job?.id || state.job.state === 'completed') throw new Error('导入预览已使用或失效，请刷新查看'); const result = await app.request('/api/wearables/commit', { method: 'POST', json: { id: state.job.id, metrics: data.getAll('metrics'), from: data.get('from'), to: data.get('to'), confirm: data.has('confirm') } }); committed = true; delete form.dataset.dirty; state.job = { ...state.job, state: 'completed', result }; await app.refresh(false); await poll(); await load(); app.toast('健康样本已保存；今天没有数据时可查看最近记录日'); }

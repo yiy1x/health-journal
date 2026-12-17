@@ -708,7 +708,7 @@ async function uploadFiles(files) {
   finally { state.importBusy = false; }
 }
 async function ask(question) { state.thinking = true; state.assistant = { question }; render(); try { state.assistant = await request('/api/assistant', { method: 'POST', json: { question, use_model: state.useModel } }); } catch (error) { state.assistant = null; toast(error.message, true); } finally { state.thinking = false; if (state.route === 'assistant') render(); } }
-async function saveMeal(meal, changes, day = state.mealDate) { const plan = state.data.plans.find(item => item.date === day); if (!plan?.meals[meal]) throw new Error('餐单已变化，请刷新后重试'); await request('/api/plans/' + day, { method: 'PUT', json: { meal, revision: plan.revision, ...changes } }); await refresh(); }
+async function saveMeal(meal, changes, day = state.mealDate, refreshPage = true) { const plan = state.data.plans.find(item => item.date === day); if (!plan?.meals[meal]) throw new Error('餐单已变化，请刷新后重试'); await request('/api/plans/' + day, { method: 'PUT', json: { meal, revision: plan.revision, ...changes } }); if (refreshPage) await refresh(); }
 
 document.addEventListener('click', async event => {
   if (event.target.closest('.skip-link')) { event.preventDefault(); document.querySelector('#main-content')?.focus(); document.querySelector('#main-content')?.scrollIntoView(); return; }
@@ -804,20 +804,23 @@ document.addEventListener('submit', async event => {
   if (!['record-form', 'profile-form', 'assistant-form', 'model-form', 'meal-log-form', 'cloud-config-form', 'codex-config-form', 'cloud-analysis-form', 'cloud-consent-form', 'routing-form', 'actual-intake-form', 'text-import-form'].includes(form.id)) return;
   event.preventDefault();
   if (form.dataset.saving === 'true' || state.importBusy) return;
+  if (form.dataset.committed === 'true') { toast('此项已保存，请刷新页面后再编辑，不必重复提交。', true); return; }
   const data = new FormData(form), message = form.querySelector('.form-message');
   const controls = [...form.querySelectorAll('input, textarea, select, button')].filter(control => !control.disabled);
   controls.forEach(control => { control.disabled = true; });
   form.dataset.saving = 'true';
   let succeeded = false;
+  const markSaved = () => { form.dataset.committed = 'true'; delete form.dataset.dirty; };
+  const persist = async (path, options) => { const result = await request(path, options); markSaved(); return result; };
   if (message) message.textContent = '';
   try {
-    if (form.id === 'text-import-form') { const filename = String(data.get('filename')).trim().replace(/\.txt$/i, '') + '.txt'; const content = String(data.get('content')); if (!content.trim()) throw new Error('请填写文字内容'); await request('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(filename), 'Content-Type': 'application/octet-stream' }, body: new Blob([content], { type: 'text/plain' }) }); modal.close(); await refresh(); toast('文字原件已保存在电脑'); }
-    else if (form.id === 'cloud-config-form') { await request('/api/ai/config', { method: 'PUT', json: { provider: data.get('provider'), base_url: data.get('base_url'), model: data.get('model'), api_key: data.get('api_key'), vision: data.has('vision'), revision: form.dataset.revision } }); form.querySelector('[name="api_key"]').value = ''; await refresh(); toast('连接配置已保存，尚未外发任何资料；Key 仅在本次内存中'); }
+    if (form.id === 'text-import-form') { const filename = String(data.get('filename')).trim().replace(/\.txt$/i, '') + '.txt'; const content = String(data.get('content')); if (!content.trim()) throw new Error('请填写文字内容'); await persist('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(filename), 'Content-Type': 'application/octet-stream' }, body: new Blob([content], { type: 'text/plain' }) }); modal.close(); await refresh(); toast('文字原件已保存在电脑'); }
+    else if (form.id === 'cloud-config-form') { await persist('/api/ai/config', { method: 'PUT', json: { provider: data.get('provider'), base_url: data.get('base_url'), model: data.get('model'), api_key: data.get('api_key'), vision: data.has('vision'), revision: form.dataset.revision } }); form.querySelector('[name="api_key"]').value = ''; await refresh(); toast('连接配置已保存，尚未外发任何资料；Key 仅在本次内存中'); }
     else if (form.id === 'cloud-analysis-form') await previewCloud(form, data);
-    else if (form.id === 'codex-config-form') { await request('/api/codex/config', { method: 'PUT', json: { model: data.get('model'), vision: data.has('vision'), revision: form.dataset.revision } }); await refresh(false); toast('Codex 模型已保存，尚未发送健康资料'); }
+    else if (form.id === 'codex-config-form') { await persist('/api/codex/config', { method: 'PUT', json: { model: data.get('model'), vision: data.has('vision'), revision: form.dataset.revision } }); await refresh(false); toast('Codex 模型已保存，尚未发送健康资料'); }
     else if (form.id === 'cloud-consent-form') { if (data.has('consent')) await runCloud(form.dataset.approval, form.dataset.engine, form.dataset.task); }
-    else if (form.id === 'routing-form') { await request('/api/documents/' + form.dataset.id + '/routing', { method: 'PUT', json: { version: Number(form.dataset.version), method: form.dataset.method, links: data.getAll('departments').map(name => ({ name, evidence: '用户核对原件后选择' })), status: 'confirmed' } }); modal.close(); await refresh(); toast('科室关联已确认；同一原件不会重复复制'); }
-    else if (form.id === 'actual-intake-form') { await request('/api/analyses/' + form.dataset.id, { method: 'PUT', json: { date: data.get('date'), meal: data.get('meal'), note: data.get('note'), version: Number(form.dataset.version) } }); modal.close(); await refresh(); toast('已保存你核对过的实际饮食，AI 草稿仍单独保留'); }
+    else if (form.id === 'routing-form') { await persist('/api/documents/' + form.dataset.id + '/routing', { method: 'PUT', json: { version: Number(form.dataset.version), method: form.dataset.method, links: data.getAll('departments').map(name => ({ name, evidence: '用户核对原件后选择' })), status: 'confirmed' } }); modal.close(); await refresh(); toast('科室关联已确认；同一原件不会重复复制'); }
+    else if (form.id === 'actual-intake-form') { await persist('/api/analyses/' + form.dataset.id, { method: 'PUT', json: { date: data.get('date'), meal: data.get('meal'), note: data.get('note'), version: Number(form.dataset.version) } }); modal.close(); await refresh(); toast('已保存你核对过的实际饮食，AI 草稿仍单独保留'); }
     else if (form.id === 'record-form') {
       const kind = data.get('kind'), id = form.dataset.id;
       const payload = Object.fromEntries(data);
@@ -825,17 +828,21 @@ document.addEventListener('submit', async event => {
       if (kind === 'symptom') payload.red_flags = data.has('red_flags');
       if (kind === 'reminder') payload.done = data.has('done');
       const record = { kind, title: data.get('title'), date: data.get('date'), department: data.get('department'), topic: data.get('topic'), notes: data.get('notes'), source_label: data.get('source_label'), document_id: data.get('document_id'), verification: data.has('verified') ? 'verified' : 'pending', data: payload, ...(id ? { version: Number(form.dataset.version) } : {}) };
-      await request('/api/records' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', json: record }); modal.close(); await refresh(); toast('记录已保存，原件未被更改');
+      await persist('/api/records' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', json: record }); modal.close(); await refresh(); toast('记录已保存，原件未被更改');
     } else if (form.id === 'profile-form') {
       const profile = { ...Object.fromEntries(data), allergies: [...data.getAll('allergies'), ...String(data.get('other_allergies') || '').split(/[、,，;；\n]/).map(item => item.trim()).filter(Boolean)], clinical_diet: data.has('clinical_diet'), diet_acknowledged: data.has('diet_acknowledged') };
       delete profile.other_allergies;
-      await request('/api/profile', { method: 'PUT', json: { ...profile, _version: form.dataset.version } }); await refresh(); toast('档案设置已保存；旧餐单会重新检查适用性');
+      await persist('/api/profile', { method: 'PUT', json: { ...profile, _version: form.dataset.version } }); await refresh(); toast('档案设置已保存；旧餐单会重新检查适用性');
     } else if (form.id === 'assistant-form') await ask(data.get('question'));
-    else if (form.id === 'model-form') { await request('/api/model', { method: 'PUT', json: { model: data.get('model') } }); await refresh(); toast('本机模型配置已保存，未发送任何医疗资料'); }
-    else if (form.id === 'meal-log-form') { await saveMeal(form.dataset.meal, { revision: Number(form.dataset.revision), note: data.get('note'), eaten: data.has('eaten') }, form.dataset.date); modal.close(); toast('实际饮食记录已保存'); }
+    else if (form.id === 'model-form') { await persist('/api/model', { method: 'PUT', json: { model: data.get('model') } }); await refresh(); toast('本机模型配置已保存，未发送任何医疗资料'); }
+    else if (form.id === 'meal-log-form') { await saveMeal(form.dataset.meal, { revision: Number(form.dataset.revision), note: data.get('note'), eaten: data.has('eaten') }, form.dataset.date, false); markSaved(); modal.close(); await refresh(); toast('实际饮食记录已保存'); }
     succeeded = true;
-  } catch (error) { if (message?.isConnected) message.textContent = error.message; else toast(error.message, true); }
-  finally { delete form.dataset.saving; controls.forEach(control => { control.disabled = false; }); if (succeeded) { delete form.dataset.dirty; if (form.id !== 'cloud-analysis-form') render(); } }
+  } catch (error) {
+    if (form.dataset.committed === 'true') { const notice = '已保存，但页面刷新失败。请刷新页面后再编辑，不必重复提交。'; if (message?.isConnected) message.textContent = notice; toast(notice, true); }
+    else if (message?.isConnected) message.textContent = error.message;
+    else toast(error.message, true);
+  }
+  finally { delete form.dataset.saving; controls.forEach(control => { control.disabled = form.dataset.committed === 'true' && !succeeded; }); if (succeeded) { delete form.dataset.dirty; if (form.id !== 'cloud-analysis-form') render(); } }
 });
 document.addEventListener('input', event => { const form = event.target.closest('form'); if (!form || event.target.id === 'record-doc-upload' || ['cloud-consent-form', 'cloud-analysis-form'].includes(form.id) || form.classList?.contains('daily-quick-form')) return; form.dataset.dirty = 'true'; });
 document.addEventListener('input', event => { if (event.target.id === 'record-search') { state.query = event.target.value; document.querySelector('#timeline-results').innerHTML = timelineResults(); } if (event.target.id === 'specialty-search') { state.specialtyQuery = event.target.value; document.querySelector('#specialty-results').innerHTML = specialtyFolders(); } if (event.target.closest('#cloud-analysis-form')) { const data = new FormData(event.target.closest('form')); state.aiText = String(data.get('text') || ''); state.aiDocument = String(data.get('document_id') || ''); state.aiProfile = data.has('include_profile'); state.aiRecords = data.has('include_records'); } });
@@ -895,9 +902,10 @@ document.addEventListener('change', async event => {
     if (!/\.(pdf|png|jpe?g|txt)$/i.test(file.name)) { if (message) message.textContent = '仅支持 PDF / JPG / PNG / TXT；HEIC 请先导出为 JPG'; return; }
     const controls = [...form.querySelectorAll('input, textarea, select, button')].filter(control => !control.disabled);
     form.dataset.saving = 'true'; state.importBusy = true; controls.forEach(control => { control.disabled = true; });
+    let saved = false;
     try {
       const doc = await request('/api/documents', { method: 'POST', headers: { 'X-Filename': encodeURIComponent(file.name), 'Content-Type': 'application/octet-stream' }, body: file });
-      await refresh(false);
+      saved = true;
       if (!form.isConnected) return;
       const select = form.querySelector('[name="document_id"]');
       if (select) {
@@ -906,8 +914,9 @@ document.addEventListener('change', async event => {
       }
       form.dataset.dirty = 'true';
       if (status) status.textContent = doc.duplicate ? '已关联本机已有原件，未重复保存。' : '原件已保存到本机并关联；保存记录后绑定生效。';
+      await refresh(false);
       loadReferencePreview(doc.id);
-    } catch (error) { if (message?.isConnected) message.textContent = error.message; else toast(error.message, true); }
+    } catch (error) { const notice = saved ? '原件已保存并选中，但页面刷新失败；不必重复上传，可继续保存记录后刷新查看。' : error.message; if (message?.isConnected) message.textContent = notice; else toast(notice, true); }
     finally { delete form.dataset.saving; state.importBusy = false; controls.forEach(control => { control.disabled = false; }); }
   }
   if (target.id === 'kind-filter') state.kind = target.value;

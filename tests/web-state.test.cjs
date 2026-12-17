@@ -62,6 +62,84 @@ function form(id, fields, dataset = {}) {
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('record saved before a failed refresh cannot be resubmitted as a duplicate', async () => {
+  const app = harness();
+  app.modal.open = true;
+  const entry = form('record-form', [['kind', 'symptom'], ['date', '2026-11-13'], ['title', '合成症状']], { dirty: 'true' });
+  app.dirty.push(entry);
+  const pending = app.listeners.submit[0]({ target: entry, preventDefault() {} });
+  app.requests[0].resolve({ id: 'saved-record', version: 1 }); await tick();
+  app.requests[1].reject(new Error('synthetic refresh failure')); await pending;
+  assert.equal(entry.dataset.dirty, undefined);
+  assert.ok(app.run("document.querySelector('#toast').textContent").includes('已保存'));
+  assert.ok(app.run("document.querySelector('#toast').textContent").includes('刷新失败'));
+  await app.listeners.submit[0]({ target: entry, preventDefault() {} });
+  assert.equal(app.requests.length, 2);
+});
+
+test('inline original upload keeps its association even if the state refresh fails', async () => {
+  const app = harness();
+  const select = { options: [], value: '', append(option) { this.options.push(option); } };
+  const status = {}, message = { isConnected: true };
+  const entry = form('record-form', [], { dirty: 'true' });
+  entry.querySelector = selector => selector === '[name="document_id"]' ? select : selector === '#record-doc-status' ? status : message;
+  app.context.document.createElement = () => ({});
+  const input = { id: 'record-doc-upload', files: [{ name: '合成报告.txt', size: 12 }], closest: () => entry };
+  const pending = app.listeners.change[0]({ target: input });
+  app.requests[0].resolve({ id: 'saved-doc', filename: '合成报告.txt', mime: 'text/plain' }); await tick();
+  app.requests[1].reject(new Error('synthetic refresh failure')); await pending;
+  assert.equal(select.value, 'saved-doc');
+  assert.equal(select.options.length, 1);
+  assert.equal(entry.dataset.dirty, 'true');
+  assert.ok(message.textContent.includes('原件已保存'));
+  assert.ok(message.textContent.includes('刷新失败'));
+  assert.equal(app.run('state.importBusy'), false);
+  assert.ok(entry.controls.every(control => !control.disabled));
+});
+
+test('all persistent forms distinguish a committed write from a failed refresh', async () => {
+  const cases = [
+    ['profile-form', [['name', 'synthetic']], { version: 'initial-version' }],
+    ['model-form', [['model', 'synthetic']], {}],
+    ['cloud-config-form', [['provider', 'custom'], ['model', 'synthetic'], ['api_key', 'synthetic']], { revision: 'synthetic' }],
+    ['codex-config-form', [['model', 'synthetic']], { revision: 'synthetic' }],
+    ['routing-form', [], { id: 'synthetic', version: 1 }],
+    ['actual-intake-form', [['date', '2026-11-13'], ['meal', 'breakfast'], ['note', 'synthetic']], { id: 'synthetic', version: 1 }],
+    ['text-import-form', [['filename', 'synthetic'], ['content', 'synthetic original']], {}],
+    ['meal-log-form', [['note', 'synthetic']], { date: '2026-11-13', meal: 'breakfast', revision: 1 }],
+  ];
+  for (const [id, fields, dataset] of cases) {
+    const app = harness();
+    app.context.Blob = Blob;
+    app.run(`state.data.plans=[{date:'2026-11-13',revision:1,meals:{breakfast:{}}}]`);
+    const entry = form(id, fields, { ...dataset, dirty: 'true' });
+    const pending = app.listeners.submit[0]({ target: entry, preventDefault() {} });
+    assert.equal(app.requests.length, 1, id);
+    app.requests[0].resolve({ version: 2 }); await tick();
+    assert.equal(app.requests[1].url, '/api/state', id);
+    app.requests[1].reject(new Error('synthetic refresh failure')); await pending;
+    assert.equal(entry.dataset.dirty, undefined, id);
+    assert.equal(entry.dataset.committed, 'true', id);
+    assert.equal(entry.dataset.saving, undefined, id);
+    assert.ok(entry.controls.every(control => control.disabled), id);
+    assert.ok(app.run("document.querySelector('#toast').textContent").includes('已保存'), id);
+    await app.listeners.submit[0]({ target: entry, preventDefault() {} });
+    assert.equal(app.requests.length, 2, id);
+  }
+});
+
+test('a rejected write keeps inputs editable and dirty, without claiming it was saved', async () => {
+  const app = harness();
+  const entry = form('record-form', [['kind', 'symptom'], ['title', 'synthetic']], { dirty: 'true' });
+  const pending = app.listeners.submit[0]({ target: entry, preventDefault() {} });
+  app.requests[0].reject(new Error('synthetic version conflict')); await pending;
+  assert.equal(entry.dataset.dirty, 'true');
+  assert.equal(entry.dataset.committed, undefined);
+  assert.equal(entry.dataset.saving, undefined);
+  assert.ok(entry.controls.every(control => !control.disabled));
+  assert.equal(entry.querySelector('.form-message').textContent, 'synthetic version conflict');
+});
+
 test('daily top navigation includes review subroute and preserves the selected date', () => {
   const app = harness({ configure() {}, state: { day: '2026-10-05' }, requestedTab: () => 'review', view: () => '<h1>近期回顾</h1>' });
   const html = app.run('views.wearables()');

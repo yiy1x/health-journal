@@ -18,7 +18,7 @@ function harness() {
   });
   vm.runInContext(source, context);
   let route = 'wearables', renders = 0;
-  context.WearableUI.configure({ data: () => data, route: () => route, escape,
+  const adapter = { data: () => data, route: () => route, escape,
     header: (title, subtitle, buttons) => `<h1>${title}</h1><p>${subtitle}</p>${buttons}`,
     badge: value => escape(value), inputField: (label, name, value) => `<input name="${name}" value="${escape(value)}">`,
     selectField: (label, name, selected, choices) => `<select name="${name}">${choices.map(([value, title]) => `<option value="${escape(value)}">${escape(title)}</option>`).join('')}</select>`,
@@ -26,10 +26,54 @@ function harness() {
     render() { renders++; }, refresh: async () => {}, toast() {},
     openRecordForm(kind, day) { recordForms.push({ kind, day }); }, openRecordDetail(id) { recordDetails.push(id); },
     openModal(title, body) { modals.push({title,body}); }, confirmation(title, body, callback) { modals.push({title,body,callback}); },
-  });
-  return { ui: context.WearableUI, listeners, windowListeners, requests, timers, data, modals, context, recordForms, recordDetails, route(value) { route = value; }, renders: () => renders };
+  };
+  context.WearableUI.configure(adapter);
+  return { ui: context.WearableUI, adapter, listeners, windowListeners, requests, timers, data, modals, context, recordForms, recordDetails, route(value) { route = value; }, renders: () => renders };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('metric details never describe valid zero or positive totals as missing', async () => {
+  const app = harness();
+  for (const value of [0, 4500]) {
+    app.ui.state.dayData = { metrics: { steps: { name: '步数', value, count: 1, sources: [], warning: '' } } };
+    const target = { dataset: { wearable: 'metric-details', metric: 'steps' }, closest: () => target };
+    await app.listeners.click({ target });
+    assert.ok(!app.modals.at(-1).body.includes('尚未记录'));
+    assert.ok(app.modals.at(-1).body.includes('1 条样本'));
+  }
+});
+
+test('saving a meal to another day does not move other unsaved meal drafts', async () => {
+  const app = harness();
+  app.ui.state.day = '2026-01-04';
+  app.ui.state.quickDrafts.lunch = '今天的午餐草稿';
+  const entry = form('daily-food-form', [['date', '2026-01-03'], ['meal', 'breakfast'], ['note', '补记昨天早餐'], ['time', ''], ['document_id', '']]);
+  entry.dataset.id = 'synthetic-meal';
+  const pending = app.listeners.submit({ target: entry, preventDefault() {} });
+  app.requests[0].resolve({ id: 'synthetic-meal', date: '2026-01-03' });
+  await tick();
+  assert.equal(app.ui.state.day, '2026-01-04');
+  assert.ok(app.requests[2].url.includes('date=2026-01-04'));
+  app.requests[1].resolve(snapshot());
+  app.requests[2].resolve({ day: '2026-01-04', metrics: {} });
+  await pending;
+  assert.equal(app.ui.state.quickDrafts.lunch, '今天的午餐草稿');
+});
+
+test('choosing the current date reloads instead of leaving a cleared query with stale data', async () => {
+  const app = harness();
+  app.ui.state.day = '2026-01-04';
+  app.ui.state.entered = true;
+  app.ui.state.query = { metric: 'steps', from: '2026-01-01', to: '2026-01-02', source: '' };
+  app.context.location.hash = '#wearables?date=2026-01-04';
+  app.adapter.navigate = hash => { app.context.location.hash = '#' + hash; app.ui.enter(); };
+  app.ui.chooseDay('2026-01-04');
+  assert.equal(app.requests.length, 2);
+  app.requests[0].resolve(snapshot());
+  app.requests[1].resolve({ day: '2026-01-04', metrics: {} });
+  await tick();
+  assert.equal(app.ui.state.query.to, '2026-01-04');
+});
 
 test('daily and review views are separate and invalid tab falls back to today', () => {
   const app = harness();
